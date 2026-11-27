@@ -34,6 +34,8 @@ _ACTION = vol.Schema(
         vol.Required("action"): cv.string,
         vol.Optional("target"): vol.Any(cv.string, dict),
         vol.Optional("data", default=dict): dict,
+        # Template; the action is skipped unless it renders true.
+        vol.Optional("condition"): cv.string,
     }
 )
 _ACTIONS = vol.All(cv.ensure_list, [_ACTION])
@@ -77,6 +79,8 @@ INPUT_SCHEMA = vol.Schema(
         # CEC name of the receiver on HDMI 3). Only used to read the input back.
         vol.Optional("aliases", default=list): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("readback"): cv.string,  # value input_readback returns for it
+        # No known read-back value: select it every time (sent once per watch).
+        vol.Optional("always_select", default=False): bool,
         vol.Optional("cec_order"): vol.In(["sink_input_first"]),
         vol.Optional("name"): cv.string,
     }

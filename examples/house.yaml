@@ -87,7 +87,8 @@ devices:
     inputs:
       fire_tv: {source: FIRE TV, readback: "extInput:mediaBox", from: matrix.out_3}
       xbox: {source: XBOX, readback: "extInput:game", from: xbox}
-      pc: {source: PC, readback: "extInput:video", from: plex_pc}
+      # Its read-back value isn't known yet: selected every time, as theater_watch does.
+      pc: {source: PC, always_select: true, from: plex_pc}
     input_readback:
       action: rest_command.theater_receiver_playing
       value: >-
@@ -113,8 +114,14 @@ devices:
         input_unreliable_while_active: true
       - id: turntable
         active: "{{ is_state_attr('media_player.theater_receiver', 'source', 'RETRO HIFI') and is_state('switch.retro_hi_fi', 'on') }}"
-        # The turntable's shut-down actions go here before the Theater moves over.
-        on_take: []
+        # Shut the turntable down; the receiver stays on for TV (as theater_watch does).
+        on_take:
+          - action: switch.turn_off
+            target: {entity_id: [switch.retro_hi_fi, switch.niles_spk_1]}
+          - action: input_select.select_option
+            target: {entity_id: input_select.whole_home_source}
+            data: {option: "Off"}
+            condition: "{{ is_state('input_select.whole_home_source', 'Retro Hi-Fi') }}"
 
   # The gofanco 4x4 HDMI matrix. One select per output; options are the input names.
   - id: matrix

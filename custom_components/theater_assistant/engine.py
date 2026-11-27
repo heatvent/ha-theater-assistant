@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
 import time
 from typing import Any
@@ -51,6 +51,9 @@ class Trace:
     source: str | None = None  # a source device id, SOURCE_OTHER, or None when off
     devices: list[str] = field(default_factory=list)
     outputs: dict[str, str] = field(default_factory=dict)  # matrix device.output -> input
+    # A device on the way reported no input at all (a TV starting, or on its home
+    # screen): the last known path is kept instead, and nothing is released for it.
+    uncertain: bool = False
 
 
 @dataclass
@@ -112,6 +115,7 @@ class Engine:
         self.history: dict[str, deque[Run]] = {r: deque(maxlen=RUN_HISTORY) for r in house.rooms}
         self.degraded_devices: dict[str, str] = {}
         self._traces: dict[str, Trace] = {}
+        self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
         self._unsub: CALLBACK_TYPE | None = None
 
@@ -242,25 +246,30 @@ class Engine:
             return wanted.casefold() in current.casefold()
         return wanted == current
 
-    def current_input(self, device: Device, output: str | None) -> str | None:
-        """The input port a switch point uses now, from its entity states."""
+    def read_input(self, device: Device, output: str | None) -> tuple[str | None, bool]:
+        """The input port a switch point uses now, and whether it reported one at all."""
         if device.per_output_select:
             select = device.outputs.get(output or "", {}).get("select")
             state = self.hass.states.get(select) if select else None
-            if state is None:
-                return None
+            if state is None or state.state in OFF_STATES:
+                return None, False
             for port, spec in device.inputs.items():
                 if spec.get("option") == state.state:
-                    return port
-            return None
+                    return port, True
+            return None, True
         if not device.main:
-            return None
+            return None, False
         state = self.hass.states.get(device.main)
         current = state.attributes.get("source") if state else None
+        if current in (None, ""):
+            return None, False
         for port, spec in device.inputs.items():
             if self._source_matches(spec, current):
-                return port
-        return None
+                return port, True
+        return None, True
+
+    def current_input(self, device: Device, output: str | None) -> str | None:
+        return self.read_input(device, output)[0]
 
     def external_users_active(self, device: Device) -> list[str]:
         return [
@@ -273,11 +282,20 @@ class Engine:
         room = self.house.rooms[room_id]
         display = self.house.devices[room.display]
         if not self.device_on(display):
+            self._last_known.pop(room_id, None)
             return Trace(on=False)
         trace = Trace(on=True, devices=[display.id])
         device, output = display, None
         for _ in range(len(self.house.devices) + 1):
-            port = self.current_input(device, output)
+            port, known = self.read_input(device, output)
+            if not known:
+                last = self._last_known.get(room_id)
+                if last is not None:
+                    return replace(last, uncertain=True)
+                unknown = Trace(on=True, devices=[display.id], uncertain=True)
+                if room.audio not in unknown.devices:
+                    unknown.devices.append(room.audio)
+                return unknown
             link = device.feeds.get(port or "")
             if link is None:
                 trace.source = SOURCE_OTHER
@@ -293,6 +311,7 @@ class Engine:
             trace.source = SOURCE_OTHER
         if room.audio not in trace.devices:
             trace.devices.append(room.audio)
+        self._last_known[room_id] = trace
         return trace
 
     def traced(self, room_id: str) -> Trace:
@@ -331,6 +350,8 @@ class Engine:
         response: bool = False,
     ) -> Any:
         variables = self._vars(device, variables)
+        if spec.get("condition") and not _is_true(self._render(spec["condition"], variables)):
+            return None
         domain, _, service = spec["action"].partition(".")
         target = spec.get("target")
         if isinstance(target, dict):
@@ -483,6 +504,22 @@ class Engine:
                     policy["timeout"],
                 )
                 run.step(device.id, f"{hop.output} → {hop.input}", "ok" if ok else "timeout")
+                return
+            if spec.get("always_select"):
+                await self._step(
+                    run,
+                    device.id,
+                    f"input {hop.input}",
+                    self.hass.services.async_call(
+                        "media_player",
+                        "select_source",
+                        {"source": self._source_name(device, spec)},
+                        target={"entity_id": device.main},
+                        blocking=True,
+                    ),
+                )
+                await asyncio.sleep(policy["retry_delay"])
+                run.step(device.id, f"input {hop.input}", "sent", "always selected")
                 return
             for attempt in range(policy["retries"]):
                 current = await self._readback(device, hop.input)

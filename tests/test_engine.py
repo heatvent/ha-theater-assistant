@@ -285,3 +285,48 @@ async def test_tv_showing_the_receiver_name_still_traces(hass: HomeAssistant, wo
     assert hass.states.get("media_player.ta_living_room").attributes["source"] == "Living Room Fire TV"
     await engine(world).async_watch("living_room", "lr_fire_tv")
     assert world.sent("media_player.select_source", TV["living_room"]) == []
+
+
+async def test_tv_without_an_input_keeps_the_last_path(hass: HomeAssistant, world: World) -> None:
+    world.watching("bar", "Living Room Fire TV Cube")
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    # The Bar TV goes to its home screen: no source reported.
+    world.set(TV["bar"], "on", source=None)
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.ta_bar").attributes["source"] == "Living Room Fire TV"
+    # So the LR switching away does not turn off the cube the Bar was last on.
+    await engine(world).async_watch("living_room", "theater_fire_tv")
+    assert world.sent("media_player.turn_off", LR_CUBE) == []
+
+
+async def test_tv_without_an_input_from_the_start_is_unknown(hass: HomeAssistant, world: World) -> None:
+    world.set(TV["living_room"], "on", source=None)
+    await hass.async_block_till_done()
+    player = hass.states.get("media_player.ta_living_room")
+    assert player.state == "on"
+    assert player.attributes.get("source") is None
+    assert hass.states.get("sensor.ta_living_room_av_status").state == "on"
+
+
+async def test_pc_input_is_always_selected(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", None, rx_input="PC")
+    await engine(world).async_watch("theater", "plex_pc")
+    assert world.sent("media_player.select_source", "media_player.theater_receiver") == [
+        {"source": "PC"}
+    ]
+
+
+@pytest.mark.parametrize(("whole_home", "reset"), [("Retro Hi-Fi", True), ("Kitchen", False)])
+async def test_watch_takes_the_theater_from_the_turntable(
+    hass: HomeAssistant, world: World, whole_home: str, reset: bool
+) -> None:
+    world.watching("theater", None, rx_input="RETRO HIFI")
+    world.set("switch.retro_hi_fi", "on")
+    world.set("switch.niles_spk_1", "on")
+    world.set("input_select.whole_home_source", whole_home)
+    await engine(world).async_watch("theater", "xbox")
+    assert world.state("switch.retro_hi_fi") == "off"
+    assert world.state("switch.niles_spk_1") == "off"
+    assert bool(world.sent("input_select.select_option")) is reset
+    assert world.state("media_player.theater_receiver") == "on"

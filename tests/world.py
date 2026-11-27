@@ -82,11 +82,13 @@ class World:
         for music in (LR_MUSIC, TH_MUSIC):
             self.set(music, "off")
         self.set("switch.retro_hi_fi", "off")
+        self.set("switch.niles_spk_1", "off")
+        self.set("input_select.whole_home_source", "Off")
 
     def register_services(self) -> None:
         """After the integration is set up: loading its platforms registers HA's own
         media_player and select services, which would replace these."""
-        for domain in ("media_player", "switch", "select", "remote"):
+        for domain in ("media_player", "switch", "select", "remote", "input_select"):
             for service in (
                 "turn_on",
                 "turn_off",

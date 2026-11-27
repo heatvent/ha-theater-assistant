@@ -83,9 +83,11 @@ class RoomPlayer(TheaterEntity, MediaPlayerEntity):
         trace = self.engine.traced(self.room_id)
         if not trace.on:
             return None
+        if trace.source is None:
+            return None  # the TV is starting, or on its home screen
         if trace.source == SOURCE_OTHER:
             return "Other"
-        return self.engine.house.source_name(trace.source or "")
+        return self.engine.house.source_name(trace.source)
 
     def _audio_attr(self, name: str):
         state = self.hass.states.get(self._audio_entity() or "")
