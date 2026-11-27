@@ -362,5 +362,20 @@ async def test_run_shows_every_power_step(hass: HomeAssistant, world: World) -> 
 async def test_assumed_devices_show_unknown_power(hass: HomeAssistant, world: World) -> None:
     devices = hass.states.get("sensor.theater_assistant_devices").attributes
     assert devices["xbox"]["on"] is None
-    assert devices["plex_pc"]["on"] is None
+    assert devices["plex_pc"]["on"] is False  # watched by binary_sensor.plex_pc (not set here)
     assert devices["lr_tv"]["on"] is False
+
+
+async def test_never_powered_device_can_still_be_watched(hass: HomeAssistant, world: World) -> None:
+    world.set("binary_sensor.plex_pc", "off")
+    await hass.async_block_till_done()
+    devices = hass.states.get("sensor.theater_assistant_devices").attributes
+    assert devices["plex_pc"]["on"] is False
+    world.set("binary_sensor.plex_pc", "on")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.theater_assistant_devices").attributes["plex_pc"]["on"] is True
+    # It is still never powered.
+    world.watching("theater", None, rx_input="PC")
+    await engine(world).async_watch("theater", "plex_pc")
+    await engine(world).async_room_off("theater")
+    assert not [c for c in world.calls if "plex" in c[1]]

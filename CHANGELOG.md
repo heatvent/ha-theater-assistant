@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 - 2026-11-27
+
+- A device that HA never powers can still be watched: its `power.state` template is shown as its on/off (e.g. the Plex PC from `binary_sensor.plex_pc`). It is still never turned on or off.
+- Entities named in templates (power state, ready, degraded, external users) are now followed too, so a change to them updates the room and device sensors at once.
+- The example house watches the Plex PC through `binary_sensor.plex_pc`.
+
 ## 1.0.2 - 2026-11-27
 
 - Every run shows each device's power step: "already" for a device that was on (e.g. a receiver turned on by the TV over CEC), and the power-on extras (such as the Fire TV WAKEUP) as their own step.

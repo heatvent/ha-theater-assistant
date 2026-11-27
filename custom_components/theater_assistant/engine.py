@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import logging
+import re
 import time
 from typing import Any
 
@@ -41,6 +42,10 @@ from .model import Device, HouseConfig
 _LOGGER = logging.getLogger(__name__)
 
 MUTE_RETRY_SEC = 3
+_ENTITY_RE = re.compile(
+    r"\b(?:media_player|binary_sensor|sensor|switch|select|input_select|input_boolean|remote|light)"
+    r"\.[a-z0-9_]+"
+)
 
 
 @dataclass
@@ -152,6 +157,11 @@ class Engine:
                 entities.add(device.power["busy"]["entity"])
             if device.volume:
                 entities.add(device.volume)
+            # Entities named in templates: power state/ready/degraded, external users.
+            texts = [device.power.get(k) or "" for k in ("state", "ready", "degraded")]
+            texts += [user["active"] for user in device.external_users]
+            for text in texts:
+                entities.update(_ENTITY_RE.findall(text))
         return {e for e in entities if "." in e}
 
     @callback
@@ -219,7 +229,12 @@ class Engine:
         return state is not None and state.state not in OFF_STATES
 
     def device_on_reported(self, device: Device) -> bool | None:
-        """On/off as the device reports it; None when its power is only assumed."""
+        """On/off as the device reports it; None when its power is only assumed.
+
+        A `state` template is used even for a device that is never powered (a PC
+        HA must not wake or sleep, but can watch)."""
+        if device.power.get("state"):
+            return _is_true(self._render(device.power["state"], self._vars(device)))
         if (
             device.never_power
             or device.power.get("always_on")

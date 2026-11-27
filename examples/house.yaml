@@ -191,7 +191,10 @@ devices:
   - id: plex_pc
     name: Plex PC (troubleshooting)
     role: source
-    power: {never_power: true}
+    power:
+      # Never woken or slept by HA. Watched: on when it answers ping.
+      never_power: true
+      state: "{{ is_state('binary_sensor.plex_pc', 'on') }}"
 
 rooms:
   - id: living_room
