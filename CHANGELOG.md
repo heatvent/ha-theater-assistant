@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.4 - 2026-11-27
+
+- **The integration page is just the list of devices.**
+  - Theater Assistant no longer makes devices of its own. The "Theater Assistant (House)" device and the per-room devices are removed.
+  - The room entities keep their names and ids, sit under their TV's entry, and get the room's area.
+  - The house-wide devices sensor stays, without a device.
+- Each device's entry is titled with just its name. Its room and connections are in its settings.
+
 ## 1.1.3 - 2026-11-27
 
 - **Settings screens instead of YAML.**

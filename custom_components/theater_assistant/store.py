@@ -144,19 +144,3 @@ def migrate_1_to_2(hass: HomeAssistant, entry: ConfigEntry) -> None:
             data = {**display.data, "room": {**override, **(display.data.get("room") or {})}}
             hass.config_entries.async_update_subentry(entry, display, data=data)
         hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
-
-
-def device_title(house: HouseConfig, device_id: str, area_name) -> str:
-    """'LR Receiver · Living Room · fed by Matrix out 4'."""
-    device = house.devices[device_id]
-    parts = [device.name]
-    if device.area:
-        parts.append(area_name(device.area) or device.area.replace("_", " ").title())
-    feeders = []
-    for link in device.feeds.values():
-        upstream = house.devices[link.device]
-        port = link.port if len(upstream.outputs) > 1 else ""
-        feeders.append(f"{upstream.name} {port.replace('_', ' ')}".strip())
-    if feeders:
-        parts.append("fed by " + ", ".join(dict.fromkeys(feeders)))
-    return " · ".join(parts)

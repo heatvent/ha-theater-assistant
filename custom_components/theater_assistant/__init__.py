@@ -31,8 +31,6 @@ from .const import DOMAIN
 from .engine import Engine
 from .model import ConfigError, HouseConfig
 from .store import (
-    area_resolvers,
-    device_title,
     fingerprint,
     import_config,
     load_yaml,
@@ -87,63 +85,53 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
     engine.room_subentry = {
         room.id: by_device.get(room.display) for room in house.rooms.values()
     }
-    engine.room_via = {room.id: _via_device(hass, house, room.display) for room in house.rooms.values()}
     entry.runtime_data = engine
     engine.async_start()
-    _move_room_devices(hass, entry, engine)
+    _remove_own_devices(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _place_room_devices(hass, entry, engine)
+    _place_room_entities(hass, engine)
     _update_titles(hass, entry, engine)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
 
-def _via_device(hass: HomeAssistant, house: HouseConfig, display_id: str) -> str | None:
-    """The display's own HA device id, to link the room's device to it."""
-    main = house.devices[display_id].main
-    entry = er.async_get(hass).async_get(main) if main else None
-    return entry.device_id if entry else None
-
-
 @callback
-def _move_room_devices(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
-    """Put each existing room device in its display's subentry before entities are added."""
+def _remove_own_devices(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
+    """Theater Assistant no longer makes devices of its own (house and room devices).
+
+    Its room entities belong to the display's entry instead, and its house-wide
+    sensor to the integration, so the integration page is just the device list.
+    """
     registry = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
-        for room_id, subentry_id in engine.room_subentry.items():
-            if (DOMAIN, f"{entry.entry_id}_{room_id}") not in device.identifiers or not subentry_id:
-                continue
-            # A device belongs to one config entry and one subentry.
-            if device.config_subentry_id != subentry_id:
-                registry.async_update_device(device.id, new_config_subentry_id=subentry_id)
+        if any(domain == DOMAIN for domain, _ in device.identifiers):
+            registry.async_remove_device(device.id)
 
 
 @callback
-def _place_room_devices(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
-    """Room devices get their room's area (unless the user set one)."""
-    registry = dr.async_get(hass)
-    by_identifier = {
-        ident: device
-        for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
-        for ident in device.identifiers
-    }
+def _place_room_entities(hass: HomeAssistant, engine: Engine) -> None:
+    """Room entities get their room's area (unless the user set one)."""
+    registry = er.async_get(hass)
     for room in engine.house.rooms.values():
-        device = by_identifier.get((DOMAIN, f"{entry.entry_id}_{room.id}"))
-        if device is not None and room.area and device.area_id is None:
-            registry.async_update_device(device.id, area_id=room.area)
+        if not room.area:
+            continue
+        for entity_id in (
+            f"media_player.ta_{room.id}",
+            f"sensor.ta_{room.id}_av_status",
+            f"select.ta_{room.id}_activity",
+        ):
+            entry = registry.async_get(entity_id)
+            if entry is not None and entry.area_id is None:
+                registry.async_update_entity(entity_id, area_id=room.area)
 
 
 @callback
 def _update_titles(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
-    """Device subentry titles say what, where and wiring."""
-    _area_of, area_name = area_resolvers(hass)
+    """Each device's entry is titled with just its name."""
     for subentry in list(entry.subentries.values()):
-        device_id = subentry.data.get("id")
-        if device_id not in engine.house.devices:
-            continue
-        title = device_title(engine.house, device_id, area_name)
-        if subentry.title != title:
-            hass.config_entries.async_update_subentry(entry, subentry, title=title)
+        device = engine.house.devices.get(subentry.data.get("id"))
+        if device is not None and subentry.title != device.name:
+            hass.config_entries.async_update_subentry(entry, subentry, title=device.name)
 
 
 # An import adds every device and room one by one; reload once, after the last.

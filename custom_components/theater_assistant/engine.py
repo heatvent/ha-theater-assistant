@@ -123,10 +123,9 @@ class Engine:
         self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
         # Set by setup: the config this engine was built from, each room's display
-        # subentry (its entities go there), and the display's own HA device.
+        # subentry (its entities go there).
         self.fingerprint: str | None = None
         self.room_subentry: dict[str, str | None] = {}
-        self.room_via: dict[str, str | None] = {}
         self._unsub: CALLBACK_TYPE | None = None
 
     # Lifecycle and listeners

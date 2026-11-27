@@ -353,8 +353,8 @@ async def test_names_are_not_doubled(hass: HomeAssistant, world: World) -> None:
     assert names == {
         "media_player.ta_living_room": "Living Room",
         "sensor.ta_living_room_av_status": "Living Room AV status",
-        "select.ta_living_room_activity": "Living Room Activity",
-        "sensor.theater_assistant_devices": "Theater Assistant Devices",
+        "select.ta_living_room_activity": "Living Room activity",
+        "sensor.theater_assistant_devices": "Theater Assistant devices",
     }
 
 
@@ -429,15 +429,21 @@ async def test_room_entities_sit_on_the_display(hass: HomeAssistant, world: Worl
     ):
         assert registry.async_get(entity_id).config_subentry_id == lr_tv.subentry_id, entity_id
     assert registry.async_get("sensor.theater_assistant_devices").config_subentry_id is None
-    device = dr.async_get(hass).async_get(registry.async_get("media_player.ta_living_room").device_id)
-    assert device.area_id == "living_room"
+    # No device of its own: the page is just the device list. The room is the area.
+    assert registry.async_get("media_player.ta_living_room").device_id is None
+    assert registry.async_get("media_player.ta_living_room").area_id == "living_room"
+    own = [
+        d for d in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        if any(domain == DOMAIN for domain, _ in d.identifiers)
+    ]
+    assert own == []
 
 
-async def test_titles_say_what_where_and_wiring(hass: HomeAssistant, world: World) -> None:
+async def test_titles_are_the_device_names(hass: HomeAssistant, world: World) -> None:
     titles = {s.data["id"]: s.title for s in world.entry.subentries.values()}
-    assert titles["lr_receiver"] == "Living Room Receiver · Living Room · fed by HDMI Matrix out 4"
-    assert titles["matrix"].startswith("HDMI Matrix · Media Rack · fed by ")
-    assert titles["xbox"] == "Xbox · Media Rack"
+    assert titles["lr_receiver"] == "Living Room Receiver"
+    assert titles["matrix"] == "HDMI Matrix"
+    assert titles["xbox"] == "Xbox"
 
 
 async def test_room_off_turns_off_everything_in_the_room(hass: HomeAssistant, world: World) -> None:
@@ -480,17 +486,17 @@ async def test_watching_a_source_that_is_off_is_degraded(hass: HomeAssistant, wo
     assert hass.states.get("sensor.ta_theater_av_status").state == "on"
 
 
-async def test_existing_room_device_moves_under_its_display(hass: HomeAssistant, world: World) -> None:
-    """A room device made before 1.1 (at entry level) is moved into the display's subentry."""
+async def test_old_room_and_house_devices_are_removed(hass: HomeAssistant, world: World) -> None:
+    """Devices made by 1.0-1.1.3 go away; the entities stay, with the same ids."""
     entry = world.entry
     registry = dr.async_get(hass)
-    device_id = er.async_get(hass).async_get("media_player.ta_living_room").device_id
-    registry.async_update_device(device_id, new_config_subentry_id=None)
-    assert registry.async_get(device_id).config_subentry_id is None
+    old = registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{entry.entry_id}_living_room")}, name="Living Room"
+    )
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
-    assert registry.async_get(device_id).config_subentry_id == lr_tv.subentry_id
+    assert registry.async_get(old.id) is None
+    assert hass.states.get("media_player.ta_living_room") is not None
 
 
 # Settings screens

@@ -30,7 +30,7 @@ class RoomActivity(TheaterEntity, SelectEntity):
     def __init__(self, engine, entry_id: str, room_id: str) -> None:
         super().__init__(engine, entry_id, room_id, "activity")
         self.entity_id = f"select.{self.object_id('activity')}"
-        self._attr_name = "Activity"
+        self._attr_name = f"{engine.house.rooms[room_id].name} activity"
 
     @property
     def options(self) -> list[str]:
