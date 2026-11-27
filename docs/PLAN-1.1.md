@@ -7,7 +7,7 @@ Plan for SPEC §10 (the user's layout of 2026-11-27): rooms from HA areas, equip
 - **The engine.** Paths, watch, release, the run log, and the trace from devices. 1.1 changes how the house is described and edited, not how it is run.
 - **Entity ids.** `ta_<room>` stays, so the LR kiosk, SofaBaton and universal-player wiring keep working. A room keeps its `id` and gains an `area`; for a new room the id defaults to the area id.
 - **The import.** 1.0 YAML still imports. Each old key maps onto the new model (§3), so this house can be re-imported as is, or in the new form.
-- **Config entry data** changes shape: one subentry per **area** (decided by the user, see §4). The entry made today is migrated on load (config entry version 1 → 2): its device and room subentries are regrouped into area subentries, with nothing to re-enter.
+- **Config entry data** changes shape: one subentry per **device**, and rooms are worked out from the devices (decided by the user, see §4). The entry made today is migrated on load (config entry version 1 → 2): each room subentry is folded into overrides on its display device, with nothing to re-enter.
 
 ## 2. The model in 1.1
 
@@ -86,73 +86,89 @@ What the new fields change in the engine:
 
 The diagnostics export writes the 1.1 form, so export → import round-trips.
 
-## 4. The integration page: one entry per area (user, 2026-11-27)
+## 4. The integration page: a list of devices, rooms worked out (user, 2026-11-27)
 
-The user's feedback on 1.0.3: "did we rethink the layout of the integration or is it just a list of devices. I also don't understand the devices that don't belong to a sub-entry", and then "shouldn't devices be organized by room? it seems messy to comingle rooms and devices". Today the page shows 14 subentries in one flat list (11 devices and 3 rooms), plus four devices outside any subentry ("Living Room", "Theater", "Bar", "Theater Assistant"), none with an area.
+The user, after first choosing one entry per area: "I was originally thinking you have rooms and devices go in rooms. If you turn the room off all devices in the room get turned off as well as any upstream devices in other rooms that were solely being used for the room being turned off. If we can do this in home assistant, can we have a list of devices. The settings for each devices is what room is it in and what other device are connected to its inputs and outputs so that HA would know the connections and be able to apply similar logic to C4."
 
-HA has only one level of subentries, so equipment can't be nested under a room subentry. **Decided: one subentry per HA area**, holding everything in it. This house becomes four entries:
+This replaces the one-entry-per-area layout.
 
-| Entry | Room part | Equipment in it |
-|---|---|---|
-| **Living Room** | display LR TV, audio LR receiver, sources | LR TV, LR receiver |
-| **Theater** | display Theater TV, audio Theater receiver, sources | Theater TV, Theater receiver |
-| **Bar** | display Bar TV (also the audio), sources | Bar TV |
-| **Media Closet** | none (equipment only) | matrix, both Fire TVs, Blu-ray, Xbox, Plex PC |
+### 4.1 Devices are the only thing configured
 
-Stored as subentry data:
+- **The page is a flat list of devices, one subentry each.** There are no room or area subentries. Multi-room activities (Theater + Bar) stay a subentry type of their own.
+- **Each device's settings:**
+  - its **room** (HA area): taken from the HA device's area, editable, required for a label-only device;
+  - **what is connected to its inputs** ("Fed by" pickers). The outputs side shows what each output feeds, read-only, since every cable is entered once, at its input;
+  - control and monitor per function, and the advanced section (§2).
+- **Titles say what, where and wiring:** "LR Receiver · Living Room · fed by Matrix out 4". They update whenever the area or the wiring changes.
 
-```yaml
-area: living_room
-room:                      # absent for an equipment-only area like the Media Closet
-  id: living_room          # fixes the ta_ entity ids; defaults to the area id
-  display: lr_tv
-  audio: lr_receiver
-  sources: [lr_fire_tv, theater_fire_tv, blu_ray]
-  default_source: lr_fire_tv
-equipment: [ ...the §2 equipment items whose area this is... ]
-```
+### 4.2 Rooms are worked out
 
-The YAML import keeps the flat `rooms:` / `equipment:` lists of §2 and sorts the equipment into area subentries by each item's `area`. A 1.0 item without an area gets one from its HA device. One with neither (e.g. the Xbox and Plex PC in today's YAML, which have no `main` entity) goes into an "Unassigned" area entry, and the import names them in its warnings.
+- **A room is an HA area that has a display in it.** Living Room, Theater and Bar have one; the Media Closet has none, so it isn't a room.
+  - The room's id is the area id, so the entity ids stay `ta_living_room`, `ta_theater`, `ta_bar`.
+- **Audio:** the nearest processor (receiver) feeding the display; if there is none, the display itself (the Bar TV). Can be overridden on the display.
+- **Sources:** every source the wiring can reach from the display. Overrides on the display device:
+  - `default_source`;
+  - `hidden_sources` (left out of the room's list);
+  - later, the SofaBaton hub and activity mapping.
+- **The room's entities** (media player, AV status, activity) and its device are attached to the **display's subentry** (`config_subentry_id`) and get the area. So the room shows up under the TV in the list.
+  - Removing or moving the display removes the room, and the validation says so first.
 
-### 4.1 What the page shows
+### 4.3 Room off: the Control4 rule
 
-1. **Rooms hold their own devices.** Each room's entities (media player, AV status, activity) are added with `config_subentry_id` = its area's subentry, so the "Living Room" device sits inside the Living Room entry and gets the area. Entity ids don't change. The house-wide devices sensor stays at entry level, the one device outside an area.
-2. **Entry titles** are the area name, plus a short note: "Theater · room · 2 devices", "Media Closet · 6 devices".
-3. **Equipment names say what and where it's wired**, e.g. "LR Receiver · fed by Matrix out 4", in the area's menu and in the room's path list. They update whenever the wiring changes.
-4. **A room shows its paths.** The area's room screen lists each source and its path, e.g. "Blu-ray: Blu-ray → Matrix out 4 → LR Receiver → LR TV".
-5. **Optional, the user's favourite view:** a Theater Assistant sidebar panel showing areas → equipment → wiring, with live on/in-use state. Read-only first; editing stays in the area entries.
+Turning a room off:
+1. turns off **every device located in the room**, not only the ones on its current path;
+2. plus every device elsewhere (the Media Closet) on the room's path that no other room is using.
 
-### 4.2 The screens
+The exceptions stay as they are:
+- never_power (the Plex PC) and always_on;
+- a device with an active external user (a receiver kept on for music or the turntable);
+- a device in the room that **another room is using** right now. No device in this house does that, but the rule keeps it safe.
 
-**Add area:** pick the HA area (area selector), refused if it already has an entry. Then a menu.
+New test: a device in the room but not on its current path is turned off (e.g. a second source in the Living Room).
 
-**The area menu** (opening an existing area entry):
-- **Room settings** (offered for any area, optional): display and audio (this area's equipment first, then the rest), the source checklist pre-filled with every source the wiring can reach, and the default source. Later (1.2): the SofaBaton hub and activity mapping. "Remove room settings" turns it back into an equipment-only area.
-- **Add equipment:**
-  1. "HA device or label only?"
-  2. HA device: a device selector; the name and entities are filled from the device, and the area defaults to this one. Label: just a name.
-  3. Role: source, switch, processor or display, guessed from the device's entities.
-  4. Inputs and outputs: inputs prefilled from `source_list` or the select options (tick and rename); outputs default to one, or one per output select for a matrix.
-  5. Power, input, volume and transport: "Controlled by" and "Monitored by", prefilled from the device.
-  6. Advanced (a collapsed section): warmup/settle, read-back, only-if-different / always-select, retries, wake-last, busy states, park/un-route, external users.
-- **Edit `<equipment>`**, one item per piece of equipment: the same steps as a menu.
-- **Connections:** for each input of this area's equipment, a "Fed by" picker listing every output in the house as "Area › Equipment › output", label-only equipment included.
-- **Move `<equipment>` to another area.**
+In this house, the results match 1.0.
 
-Validation is unchanged and runs on every save: no output feeds two inputs, every room's sources are reachable, every `from` exists. A change that breaks the house isn't saved, and the form says why.
+### 4.4 Problems, and how they're handled
+
+1. **Two displays in one area** (e.g. a TV and a projector). One area = one room would be ambiguous. A display gets an optional **room** override:
+   - with two displays in an area, one of them must name a different room id, or be marked "not a room" (a second picture of the same room);
+   - until then, validation refuses the save and names both.
+   - This house has one display per area, so nothing to set.
+2. **Room entities on a device subentry.** HA allows it: `async_add_entities(..., config_subentry_id=...)` takes any subentry of the entry. The room's device is a Theater Assistant device of its own, not the TV's device; it is linked to the TV device with `via_device`. A device can't belong to two subentries, so the TV's own integration device isn't touched.
+3. **Changing the display's area** renames the room. The entity ids would change, which breaks dashboards and automations. So the room id is stored on the display the first time the room appears, and kept after that. A rename only happens by choice ("Rename room").
+4. **"Everything in the room off" vs. shared equipment:** a device sitting in one room but serving another (none in this house) is kept on while that other room uses it (§4.3).
+5. **A display without area:** it isn't a room until it has one. Validation warns, so a TV that is missing its area doesn't silently drop its room.
+
+### 4.5 The screens
+
+- **Add device:** "HA device or label only?" → device selector (name, area and entities filled in) or a name and area → role, guessed → inputs and outputs, prefilled from `source_list` or select options (tick and rename) → saved.
+- **The device's menu:**
+  - Basics (name, room);
+  - Connections ("Fed by" per input, listing "Device › output" for every device);
+  - Power / Input / Volume / Transport (controlled by and monitored by);
+  - Room overrides (displays only: default source, hidden sources, audio, room id);
+  - Advanced (collapsed).
+- **The room view:** the display's menu has "Room" with each source and its path, e.g. "Blu-ray: Blu-ray → Matrix out 4 → LR Receiver → LR TV".
+- **Validation** runs on every save, as today: no output feeds two inputs, every `from` exists, one room per display (§4.4).
+- **Later:** the sidebar panel (rooms → devices → wiring, live state), read-only first.
 
 ## 5. Build order
 
-1. Model and import mapping (§2, §3), with tests that 1.0 YAML and 1.1 YAML give the same house. Re-import this house unchanged.
-2. Engine use of monitored source power, and `control: none` for input.
-3. Area subentries: storage, the 1 → 2 migration, room devices inside their area (§4.1 items 1–2). Released as 1.1.0 together with steps 1–2. The edit screens are still one object per area, but the page is already organized by area.
-4. The area menu: room settings with path lists (§4.1 item 4), and add/edit equipment with the device/label step, roles and ports.
-5. Connections, and moving equipment between areas.
-6. Control/monitor steps and the advanced section. Steps 4–6 come out as 1.1.x.
-7. Diagnostics export in the 1.1 form; README.
-8. The sidebar panel (§4.1 item 5), as its own release.
+1. Model and import mapping (§2, §3). Rooms become optional in the YAML: worked out when absent, read as overrides on the display when present. Tests that 1.0 YAML and 1.1 YAML give the same house. Re-import this house unchanged.
+2. Engine:
+   - monitored source power;
+   - input control `none`;
+   - the room-off rule (§4.3) with its new test.
+3. Storage as one subentry per device, rooms worked out (§4.2), the 1 → 2 migration, and room entities on the display's subentry. Released as **1.1.0** with steps 1–2. Editing is still one object per device, but the page already shows the device list with titles.
+4. The device menu:
+   - basics and connections;
+   - control/monitor;
+   - room overrides with the path list.
+5. Add device (HA device or label, roles, ports) and the advanced section. Steps 4–5 come out as 1.1.x.
+6. Diagnostics export in the 1.1 form; README.
+7. The sidebar panel, as its own release.
 
-The LR keeps working throughout: entity ids and behaviour don't change.
+The LR keeps working throughout: its entity ids and behaviour don't change.
 
 ## 6. Decided (user, 2026-11-27)
 
