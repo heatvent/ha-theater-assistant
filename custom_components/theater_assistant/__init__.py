@@ -12,12 +12,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import (
     HomeAssistant,
+    callback,
     ServiceCall,
     ServiceResponse,
     SupportsResponse,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
@@ -65,8 +67,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
     return True
 
 
+# An import adds every device and room one by one; reload once, after the last.
+RELOAD_DELAY = 1.0
+
+
 async def _async_reload(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
-    hass.config_entries.async_schedule_reload(entry.entry_id)
+    pending = hass.data.setdefault(DOMAIN, {})
+    if handle := pending.pop(entry.entry_id, None):
+        handle()
+
+    @callback
+    def reload(_now: Any) -> None:
+        pending.pop(entry.entry_id, None)
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    pending[entry.entry_id] = async_call_later(hass, RELOAD_DELAY, reload)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:

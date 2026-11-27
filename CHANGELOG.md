@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 - 2026-11-27
+
+- An import, or several quick edits, reloads the integration once, a second after the last change. It used to reload after every added device and room, logging "config is not usable" for each half-built house on the way.
+
 ## 1.0.0 - 2026-11-27
 
 - First release: devices, rooms and the cables between them, as config subentries or imported from YAML (`theater_assistant.import_config`).

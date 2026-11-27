@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from homeassistant.core import HomeAssistant
@@ -46,7 +48,10 @@ def test_unreachable_source_is_refused() -> None:
         parse_config(config)
 
 
-async def test_import_replaces_the_config(hass: HomeAssistant) -> None:
+async def test_import_replaces_the_config(hass: HomeAssistant, caplog, monkeypatch) -> None:
+    import custom_components.theater_assistant as integration
+
+    monkeypatch.setattr(integration, "RELOAD_DELAY", 0.05)
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="Theater Assistant")
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -55,7 +60,10 @@ async def test_import_replaces_the_config(hass: HomeAssistant) -> None:
         DOMAIN, "import_config", {"yaml": HOUSE_YAML.read_text()}, blocking=True, return_response=True
     )
     assert result == {"devices": 11, "rooms": 3, "activities": 1, "warnings": []}
+    await asyncio.sleep(0.2)
     await hass.async_block_till_done()
+    # Reloaded once, after the last item: never with half a house.
+    assert "not usable" not in caplog.text
     assert len(entry.subentries) == 14
     assert hass.states.get("media_player.ta_living_room") is not None
 
