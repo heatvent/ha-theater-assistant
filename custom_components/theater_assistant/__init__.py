@@ -90,6 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
     engine.room_via = {room.id: _via_device(hass, house, room.display) for room in house.rooms.values()}
     entry.runtime_data = engine
     engine.async_start()
+    _move_room_devices(hass, entry, engine)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _place_room_devices(hass, entry, engine)
     _update_titles(hass, entry, engine)
@@ -97,14 +98,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
     return True
 
 
-def _via_device(hass: HomeAssistant, house: HouseConfig, display_id: str):
-    """The display's own HA device, to link the room's device to it."""
+def _via_device(hass: HomeAssistant, house: HouseConfig, display_id: str) -> str | None:
+    """The display's own HA device id, to link the room's device to it."""
     main = house.devices[display_id].main
     entry = er.async_get(hass).async_get(main) if main else None
-    device = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
-    if device is None or not device.identifiers:
-        return None
-    return next(iter(device.identifiers))
+    return entry.device_id if entry else None
+
+
+@callback
+def _move_room_devices(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
+    """Put each existing room device in its display's subentry before entities are added."""
+    registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        for room_id, subentry_id in engine.room_subentry.items():
+            if (DOMAIN, f"{entry.entry_id}_{room_id}") not in device.identifiers or not subentry_id:
+                continue
+            current = device.config_entries_subentries.get(entry.entry_id, set())
+            if subentry_id not in current:
+                registry.async_update_device(
+                    device.id, add_config_entry_id=entry.entry_id, add_config_subentry_id=subentry_id
+                )
+            for other in current - {subentry_id}:
+                registry.async_update_device(
+                    device.id, remove_config_entry_id=entry.entry_id, remove_config_subentry_id=other
+                )
 
 
 @callback

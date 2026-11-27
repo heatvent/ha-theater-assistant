@@ -28,7 +28,7 @@ class TheaterEntity(Entity):
                 model="Room",
             )
             if via := engine.room_via.get(room_id):
-                info["via_device"] = via
+                info["via_device_id"] = via
             self._attr_device_info = info
         else:
             self._attr_device_info = DeviceInfo(

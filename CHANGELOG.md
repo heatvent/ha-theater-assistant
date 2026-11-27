@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 - 2026-11-27
+
+- The room device links to its TV with `via_device_id`; 1.1.0 used `via_device`, which HA 2026.11 warns about.
+- A room device that existed before 1.1 is moved into its display's entry explicitly, instead of HA moving it silently, which HA 2026.11 also warns about.
+- An import updates existing devices in place instead of removing and re-adding them, so the room entities aren't recreated.
+
 ## 1.1.0 - 2026-11-27
 
 - **A list of devices.** The integration page has one entry per device; each says which room (HA area) it is in and what feeds its inputs. Titles read like "Living Room Receiver · Living Room · fed by HDMI Matrix out 4".

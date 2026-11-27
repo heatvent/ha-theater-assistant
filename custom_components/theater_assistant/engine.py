@@ -126,7 +126,7 @@ class Engine:
         # subentry (its entities go there), and the display's own HA device.
         self.fingerprint: str | None = None
         self.room_subentry: dict[str, str | None] = {}
-        self.room_via: dict[str, tuple[str, str] | None] = {}
+        self.room_via: dict[str, str | None] = {}
         self._unsub: CALLBACK_TYPE | None = None
 
     # Lifecycle and listeners

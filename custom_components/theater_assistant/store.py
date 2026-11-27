@@ -99,18 +99,28 @@ def import_config(hass: HomeAssistant, entry: ConfigEntry, raw: dict[str, Any]) 
     area_of, area_name = area_resolvers(hass)
     house = parse_config(raw, area_of, area_name)  # validate before touching anything
     devices = fold_rooms(raw)
-    for subentry_id in list(entry.subentries):
-        hass.config_entries.async_remove_subentry(entry, subentry_id)
-    for item in devices:
-        hass.config_entries.async_add_subentry(
-            entry,
-            ConfigSubentry(
-                data=MappingProxyType(item),
-                subentry_type=SUBENTRY_DEVICE,
-                title=item["name"],
-                unique_id=f"device_{item['id']}",
-            ),
-        )
+    # Update devices in place (same subentry, so their room entities stay put),
+    # add new ones, and remove the ones no longer in the config.
+    existing = {s.unique_id: s for s in entry.subentries.values()}
+    wanted = {f"device_{item['id']}": item for item in devices}
+    for unique_id, subentry in existing.items():
+        if unique_id not in wanted:
+            hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
+    for unique_id, item in wanted.items():
+        if unique_id in existing:
+            hass.config_entries.async_update_subentry(
+                entry, existing[unique_id], data=MappingProxyType(item)
+            )
+        else:
+            hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(
+                    data=MappingProxyType(item),
+                    subentry_type=SUBENTRY_DEVICE,
+                    title=item["name"],
+                    unique_id=unique_id,
+                ),
+            )
     hass.config_entries.async_update_entry(
         entry,
         options={**entry.options, OPT_ACTIVITIES: list(raw.get("activities") or [])},

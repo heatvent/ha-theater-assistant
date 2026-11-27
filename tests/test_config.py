@@ -118,3 +118,23 @@ def test_v10_and_v11_give_the_same_house() -> None:
             b.name, b.display, b.audio, b.sources, b.default_source
         ), room_id
     assert set(old.devices) == set(new.devices)
+
+
+
+async def test_import_updates_devices_in_place(hass: HomeAssistant, monkeypatch) -> None:
+    import custom_components.theater_assistant as integration
+
+    monkeypatch.setattr(integration, "RELOAD_DELAY", 0.05)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="Theater Assistant", version=2)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call(DOMAIN, "import_config", {"yaml": HOUSE_YAML.read_text()}, blocking=True)
+    await asyncio.sleep(0.2)
+    await hass.async_block_till_done()
+    before = {s.unique_id: s.subentry_id for s in entry.subentries.values()}
+    await hass.services.async_call(DOMAIN, "import_config", {"yaml": HOUSE_YAML.read_text()}, blocking=True)
+    await asyncio.sleep(0.2)
+    await hass.async_block_till_done()
+    after = {s.unique_id: s.subentry_id for s in entry.subentries.values()}
+    assert after == before  # same subentries: room entities aren't recreated
