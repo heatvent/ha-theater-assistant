@@ -110,6 +110,19 @@ All are subentry flows on the integration page. Each is a menu after the first s
 
 Validation stays the same and runs on every save. A change that breaks the house isn't saved, and the form says why.
 
+## 4b. The integration page (user, 2026-11-27)
+
+The user's feedback on 1.0.3: "did we rethink the layout of the integration or is it just a list of devices. I also don't understand the devices that don't belong to a sub-entry." Today the page shows 14 subentries in one flat list, plus four devices outside any subentry ("Living Room", "Theater", "Bar", "Theater Assistant"), none of them with an area.
+
+Requirements:
+1. **Room devices under their room.** Each room's entities (media player, AV status, activity) are added with `config_subentry_id` = that room's subentry, so the room's device sits under it. The room device gets the room's HA area. Entity ids don't change. The house-wide devices sensor moves under a "House" subentry, or stays at entry level if a House subentry turns out clumsier.
+2. **Rooms and equipment as separate sections.** Separate subentry types, shown as "Rooms" and "Equipment".
+3. **Equipment titles say what and where:** e.g. "LR Receiver · Living Room · fed by Matrix out 4". The title is updated whenever its connections change.
+4. **Rooms show their paths.** The room subentry's reconfigure screen lists each source and its path, e.g. "Blu-ray: Blu-ray → Matrix out 4 → LR Receiver → LR TV".
+5. **Optional, the user's favourite view:** a Theater Assistant sidebar panel showing rooms → equipment → wiring, with live on/in-use state. Read-only first; editing stays in the subentry screens.
+
+Fits into the build order as: 1–3 with step 1 (model) and the room/equipment flows; 4 with the room flow; 5 after the screens, as its own release.
+
 ## 5. Build order
 
 1. Model and import mapping (§2, §3), with tests that 1.0 YAML and 1.1 YAML give the same house. Re-import this house unchanged.
