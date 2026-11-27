@@ -122,9 +122,9 @@ Validation stays the same and runs on every save. A change that breaks the house
 
 Steps 1–2 can be released on their own (1.1.0 with the model, UI still per-object), then the screens (1.1.x). The LR keeps working throughout.
 
-## 6. Questions for the user
+## 6. Decided (user, 2026-11-27)
 
-1. **Areas.** The Theater TV device is in the area **Basement**, not **Theater**. The Fire TVs, the matrix and the Blu-ray have no area. Move them (Theater TV → Theater, the rest → Media Closet) so that "equipment in this area first" works?
-2. **SofaBaton control of the Xbox.** The Theater hub's remote entity shows activities (Fire TV, Theater/Bar Fire TV, Blu-ray, Xbox), but nothing shows it can send one IR command to one hub device. Should Xbox power be (a) the hub's IR command once the SofaBaton integration can send it, or (b) left manual until then? Starting the hub's "Xbox" activity would also send the hub's own TV/receiver commands, so it isn't a good fit.
-3. **Xbox monitoring.** `binary_sensor.media_closet_xbox` ("Heatvent") is the Xbox account being online, so it can be on from a phone, and not the console. The console's entity, `media_player.xboxone`, is unavailable now. Is the console set up in the Xbox integration, and does it show on/off when it's woken?
-4. **The turntable** as label-only equipment feeding the Theater receiver's RETRO HIFI: should Theater Assistant also offer "Turntable" as a Theater source? It would then select the input and shut the music zone. Or should the turntable stay music-only, as an external user, as today?
+1. **Areas.** Theater TV → Theater. Both Fire TVs, the matrix and the Blu-ray → Media Closet (`media_rack`). Done in HA on 2026-11-27.
+2. **Xbox power** stays manual (`control: none`) until a single IR command can be sent through the SofaBaton hub.
+3. **Xbox monitoring.** The Xbox integration (entry "Heatvent") is the right one, but it has no console yet: all its entities belong to the account. `media_player.xboxone` is a Music Assistant player, not the console. The console appears once **Remote features** are enabled on the Xbox (Settings › Devices & connections › Remote features, with Power mode Sleep) and the integration is reloaded. That adds a console media player (on/off) and a remote that can also wake it. Xbox power monitoring, and maybe control, then use those entities. Until then the Xbox is `monitor: none`.
+4. **The turntable** stays music-only: an external user of the Theater receiver, not a source.
