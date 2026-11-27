@@ -34,7 +34,7 @@ class RoomStatus(TheaterEntity, SensorEntity):
     def __init__(self, engine, entry_id: str, room_id: str) -> None:
         super().__init__(engine, entry_id, room_id, "av_status")
         self.entity_id = f"sensor.{self.object_id('av_status')}"
-        self._attr_name = f"{engine.house.rooms[room_id].name} AV status"
+        self._attr_name = "AV status"
 
     @property
     def native_value(self) -> str:
@@ -57,7 +57,7 @@ class DevicesSensor(TheaterEntity, SensorEntity):
     def __init__(self, engine, entry_id: str, room_id: None, key: str) -> None:
         super().__init__(engine, entry_id, None, key)
         self.entity_id = "sensor.theater_assistant_devices"
-        self._attr_name = "Theater Assistant devices"
+        self._attr_name = "Devices"
 
     @property
     def native_value(self) -> int:
@@ -69,7 +69,7 @@ class DevicesSensor(TheaterEntity, SensorEntity):
         engine = self.engine
         return {
             device.id: {
-                "on": engine.device_on(device),
+                "on": engine.device_on_reported(device),
                 "rooms": engine.rooms_using(device.id),
                 "external": engine.external_users_active(device),
                 "assumed": not device.power.get("trusted", True) or device.never_power,

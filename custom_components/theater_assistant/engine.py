@@ -218,6 +218,17 @@ class Engine:
         state = self.hass.states.get(device.main)
         return state is not None and state.state not in OFF_STATES
 
+    def device_on_reported(self, device: Device) -> bool | None:
+        """On/off as the device reports it; None when its power is only assumed."""
+        if (
+            device.never_power
+            or device.power.get("always_on")
+            or not device.power.get("trusted", True)
+            or (not device.main and not device.power.get("state"))
+        ):
+            return None
+        return self.device_on(device)
+
     def device_ready(self, device: Device) -> bool:
         if not self.device_on(device):
             return False
@@ -395,6 +406,11 @@ class Engine:
 
     # Power
 
+    @staticmethod
+    def _describe(spec: dict[str, Any]) -> str:
+        data = spec.get("data") or {}
+        return f"{spec['action']} {data}" if data else spec["action"]
+
     def _default_power(self, device: Device, on: bool) -> list[dict[str, Any]]:
         main = device.main
         if not main:
@@ -413,12 +429,15 @@ class Engine:
                     lambda: not self.device_busy(device), device.power["busy"]["timeout"]
                 )
             was_on = self.device_on(device)
-            if not was_on:
+            if was_on:
+                run.step(device.id, "power on", "already")
+            else:
                 for spec in device.power.get("on") or self._default_power(device, True):
                     await self._step(run, device.id, "power on", self._call(device, spec))
-                for spec in device.power.get("on_extra", []):
-                    await self._step(run, device.id, "power on extra", self._call(device, spec))
                 run.step(device.id, "power on", "sent")
+                for spec in device.power.get("on_extra", []):
+                    if await self._step(run, device.id, "power on extra", self._call(device, spec)):
+                        run.step(device.id, "power on extra", "sent", self._describe(spec))
             if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
                 run.step(device.id, "ready", "timeout", f"{device.power['warmup']:.0f} s")
             elif not was_on and device.power.get("settle"):

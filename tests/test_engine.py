@@ -330,3 +330,37 @@ async def test_watch_takes_the_theater_from_the_turntable(
     assert world.state("switch.niles_spk_1") == "off"
     assert bool(world.sent("input_select.select_option")) is reset
     assert world.state("media_player.theater_receiver") == "on"
+
+
+async def test_names_are_not_doubled(hass: HomeAssistant, world: World) -> None:
+    names = {
+        e: hass.states.get(e).attributes["friendly_name"]
+        for e in (
+            "media_player.ta_living_room",
+            "sensor.ta_living_room_av_status",
+            "select.ta_living_room_activity",
+            "sensor.theater_assistant_devices",
+        )
+    }
+    assert names == {
+        "media_player.ta_living_room": "Living Room",
+        "sensor.ta_living_room_av_status": "Living Room AV status",
+        "select.ta_living_room_activity": "Living Room Activity",
+        "sensor.theater_assistant_devices": "Theater Assistant Devices",
+    }
+
+
+async def test_run_shows_every_power_step(hass: HomeAssistant, world: World) -> None:
+    world.set(LR_RX, "on")  # turned on by CEC before its turn
+    run = await engine(world).async_watch("living_room", "lr_fire_tv")
+    steps = {(s["device"], s["step"], s["result"]) for s in run.steps}
+    assert ("lr_receiver", "power on", "already") in steps
+    assert ("lr_fire_tv", "power on", "sent") in steps
+    assert ("lr_fire_tv", "power on extra", "sent") in steps
+
+
+async def test_assumed_devices_show_unknown_power(hass: HomeAssistant, world: World) -> None:
+    devices = hass.states.get("sensor.theater_assistant_devices").attributes
+    assert devices["xbox"]["on"] is None
+    assert devices["plex_pc"]["on"] is None
+    assert devices["lr_tv"]["on"] is False

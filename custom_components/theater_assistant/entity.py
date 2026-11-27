@@ -11,6 +11,8 @@ from .engine import Engine
 
 class TheaterEntity(Entity):
     _attr_should_poll = False
+    # Names are "<room> <entity>": the device carries the room name.
+    _attr_has_entity_name = True
 
     def __init__(self, engine: Engine, entry_id: str, room_id: str | None, key: str) -> None:
         self.engine = engine
@@ -21,7 +23,7 @@ class TheaterEntity(Entity):
             room = engine.house.rooms[room_id]
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, f"{entry_id}_{room_id}")},
-                name=f"{room.name} (Theater Assistant)",
+                name=room.name,
                 manufacturer="Theater Assistant",
                 model="Room",
             )

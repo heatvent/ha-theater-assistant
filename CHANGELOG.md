@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 - 2026-11-27
+
+- Every run shows each device's power step: "already" for a device that was on (e.g. a receiver turned on by the TV over CEC), and the power-on extras (such as the Fire TV WAKEUP) as their own step.
+- Entity names are no longer doubled: "Living Room", "Living Room AV status", "Living Room Activity". Entity ids don't change.
+- `sensor.theater_assistant_devices` shows `on: null` for devices whose power is only assumed (no HA control, never powered, or not trusted).
+
 ## 1.0.1 - 2026-11-27
 
 - An import, or several quick edits, reloads the integration once, a second after the last change. It used to reload after every added device and room, logging "config is not usable" for each half-built house on the way.

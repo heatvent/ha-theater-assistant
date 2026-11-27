@@ -28,7 +28,7 @@ async def async_get_config_entry_diagnostics(
         },
         "devices": {
             device_id: {
-                "on": engine.device_on(device),
+                "on": engine.device_on_reported(device),
                 "rooms": engine.rooms_using(device_id),
                 "external": engine.external_users_active(device),
                 "degraded": engine.degraded_devices.get(device_id),

@@ -39,7 +39,7 @@ class RoomPlayer(TheaterEntity, MediaPlayerEntity):
     def __init__(self, engine, entry_id: str, room_id: str) -> None:
         super().__init__(engine, entry_id, room_id, "media_player")
         self.entity_id = f"media_player.{self.object_id('')}"
-        self._attr_name = engine.house.rooms[room_id].name
+        self._attr_name = None  # the room's name
 
     @property
     def _room(self):
