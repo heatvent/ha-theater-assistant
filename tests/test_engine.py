@@ -56,6 +56,9 @@ def entry_for(config: dict, version: int = 2) -> MockConfigEntry:
 async def world(hass: HomeAssistant, monkeypatch):
     monkeypatch.setattr(engine_module, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(engine_module, "MUTE_RETRY_SEC", 0.01)
+    import custom_components.theater_assistant as integration
+
+    monkeypatch.setattr(integration, "RELOAD_DELAY", 0.05)
     w = World(hass)
     w.setup()
     entry = entry_for(house_config())
@@ -488,3 +491,83 @@ async def test_existing_room_device_moves_under_its_display(hass: HomeAssistant,
     await hass.async_block_till_done()
     lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
     assert registry.async_get(device_id).config_subentry_id == lr_tv.subentry_id
+
+
+# Settings screens
+
+
+async def _reconfigure(hass: HomeAssistant, entry, device_id: str, step: str):
+    sub = next(s for s in entry.subentries.values() if s.data["id"] == device_id)
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "device"), context={"source": "reconfigure", "subentry_id": sub.subentry_id}
+    )
+    assert result["type"] == "menu"
+    assert result["menu_options"] == ["basics", "connections"]
+    return await hass.config_entries.subentries.async_configure(result["flow_id"], {"next_step_id": step})
+
+
+async def test_add_device_picks_its_entity(hass: HomeAssistant, world: World) -> None:
+    other = MockConfigEntry(domain="demo")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("demo", "box")}, name="Game Box"
+    )
+    er.async_get(hass).async_get_or_create(
+        "media_player", "demo", "box_player", device_id=device.id, config_entry=other
+    )
+    result = await hass.config_entries.subentries.async_init(
+        (world.entry.entry_id, "device"), context={"source": "user"}
+    )
+    assert result["type"] == "form"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"ha_device": device.id, "role": "source", "area": "media_rack"}
+    )
+    assert result["type"] == "create_entry"
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "game_box")
+    assert sub.data["entities"]["main"].startswith("media_player.")
+    assert sub.data["ha_device"] == device.id
+
+
+async def test_rename_in_room_and_name(hass: HomeAssistant, world: World) -> None:
+    result = await _reconfigure(hass, world.entry, "lr_tv", "basics")
+    assert result["type"] == "form"
+    assert "Living Room Fire TV" in result["description_placeholders"]["room"]
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"name": "Family Room TV", "role": "display"}
+    )
+    assert result["type"] == "abort"
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "lr_tv")
+    assert sub.data["name"] == "Family Room TV"
+
+
+async def test_connections_show_each_input_once(hass: HomeAssistant, world: World) -> None:
+    world.set(TV["living_room"], "on", source_list=["HDMI 1", "HDMI 2", "HDMI 3/ARC", "HDMI 4"])
+    result = await _reconfigure(hass, world.entry, "lr_tv", "connections")
+    assert result["type"] == "form"
+    fields = {str(k): k for k in result["data_schema"].schema}
+    assert "HDMI 3/ARC" in fields and "HDMI 3" not in fields
+    assert fields["HDMI 3/ARC"].default() == "lr_receiver"
+    assert fields["HDMI 1"].default() == "__none__"
+
+
+async def test_connections_refuse_a_cable_in_two_places(hass: HomeAssistant, world: World) -> None:
+    world.set(LR_RX, "on", source_list=["FIRE TV", "XBOX"])
+    result = await _reconfigure(hass, world.entry, "lr_receiver", "connections")
+    # The Xbox already feeds the Theater receiver.
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"FIRE TV": "matrix.out_4", "XBOX": "xbox"}
+    )
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "invalid"}
+    assert "feeds both" in result["description_placeholders"]["error"]
+
+
+async def test_connections_save_a_new_cable(hass: HomeAssistant, world: World) -> None:
+    world.set(TV["bar"], "on", source_list=["HDMI 1", "HDMI 2", "HDMI 3", "HDMI 4"])
+    result = await _reconfigure(hass, world.entry, "bar_tv", "connections")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"HDMI 3": "matrix.out_1", "HDMI 1": "__none__", "HDMI 2": "__none__", "HDMI 4": "__none__"}
+    )
+    assert result["type"] == "abort"
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "bar_tv")
+    assert sub.data["inputs"]["hdmi_3"]["from"] == "matrix.out_1"

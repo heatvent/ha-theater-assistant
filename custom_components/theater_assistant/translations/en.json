@@ -19,22 +19,53 @@
       },
       "step": {
         "user": {
-          "title": "Device",
-          "description": "The device as an object: id, name, role, area (its room), entities, power, inputs (each with `from`: what feeds it), outputs. A display can carry `room:` settings (id, default_source, hidden_sources, audio). See the README. {error}",
+          "title": "Add a device",
+          "description": "Pick the Home Assistant device that Theater Assistant should control, and what kind of device it is. Its room comes from its area. Afterwards, open its settings to connect its inputs. {error}",
           "data": {
-            "config": "Device"
+            "ha_device": "Device",
+            "name": "Name",
+            "role": "What it is",
+            "area": "Room (area)"
+          },
+          "data_description": {
+            "ha_device": "Leave empty for something Home Assistant can't control, such as a wall plate or splitter; then give it a name and a room.",
+            "name": "Optional. Defaults to the device's name.",
+            "area": "Optional. Defaults to the device's area."
           }
         },
         "reconfigure": {
-          "title": "Device",
-          "description": "{error}",
+          "title": "Device settings",
+          "menu_options": {
+            "basics": "Room & name",
+            "connections": "Connections"
+          }
+        },
+        "basics": {
+          "title": "Room & name",
+          "description": "Room: {area}\n\n{room}{error}",
           "data": {
-            "config": "Device"
+            "name": "Name",
+            "role": "What it is",
+            "area": "Room (area)"
+          },
+          "data_description": {
+            "area": "Leave empty to use the device's own Home Assistant area."
+          }
+        },
+        "connections": {
+          "title": "Connections",
+          "description": "For each input, pick the device whose output is plugged into it.\n\n{hint}{feeds}{error}",
+          "data": {
+            "new_input": "Another input (as the device names it)",
+            "new_input_from": "Fed by"
           }
         }
       },
       "error": {
-        "invalid": "Not saved: {error}"
+        "invalid": "Not saved: {error}",
+        "need_device_or_name": "Pick a device, or give a name.",
+        "need_area": "A device Home Assistant can't control needs a room.",
+        "no_entities": "That device has no entity Theater Assistant can control."
       },
       "abort": {
         "reconfigure_successful": "Saved."

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3 - 2026-11-27
+
+- **Settings screens instead of YAML.**
+  - **Add device:** pick the Home Assistant device and what it is (TV, receiver, matrix, source). Its entities and room (area) come from the device. A device HA can't control can be added with just a name and a room.
+  - **Device settings** is a menu:
+    - **Room & name:** for a TV, it shows its room and each source's path.
+    - **Connections:** one dropdown per input, named as the device names it (e.g. "HDMI 3 (eARC/ARC)"). Pick the device feeding it, or "Not connected". It also shows what this device feeds.
+- Every save is checked against the whole house, and the form says what's wrong (e.g. one output plugged into two inputs).
+
 ## 1.1.2 - 2026-11-27
 
 - Moving a room device under its display uses the device's single subentry (`config_subentry_id`), as HA 2026.11 expects, instead of the deprecated `config_entries_subentries`.
