@@ -7,6 +7,7 @@ A cable is written on the receiving end, the way people think about wiring:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +23,8 @@ from .const import (
     DEFAULT_RETRY_DELAY,
     DEFAULT_WAKE_DELAY,
     DEFAULT_WARMUP,
+    ROLE_DISPLAY,
+    ROLE_PROCESSOR,
     ROLE_SOURCE,
     ROLE_SWITCH,
     ROLES,
@@ -110,6 +113,19 @@ EXTERNAL_USER_SCHEMA = vol.Schema(
     }
 )
 
+# On a display: the room it makes (all optional; rooms are worked out).
+ROOM_OVERRIDE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("id"): _SLUG,
+        vol.Optional("name"): cv.string,
+        vol.Optional("sources"): vol.All(cv.ensure_list, [_SLUG]),
+        vol.Optional("hidden_sources", default=list): vol.All(cv.ensure_list, [_SLUG]),
+        vol.Optional("default_source"): _SLUG,
+        vol.Optional("audio"): _SLUG,
+        vol.Optional("not_a_room", default=False): bool,
+    }
+)
+
 DEVICE_SCHEMA = vol.Schema(
     {
         vol.Required("id"): _SLUG,
@@ -131,6 +147,8 @@ DEVICE_SCHEMA = vol.Schema(
                 vol.Optional("retries", default=3): vol.All(int, vol.Range(min=1, max=10)),
                 vol.Optional("retry_delay", default=DEFAULT_RETRY_DELAY): _SECONDS,
                 vol.Optional("timeout", default=10): _SECONDS,
+                # Input control "none": the person sets it; the plan says so.
+                vol.Optional("manual", default=False): bool,
             }
         ),
         vol.Optional("outputs", default=["out"]): vol.Any(
@@ -140,13 +158,17 @@ DEVICE_SCHEMA = vol.Schema(
         vol.Optional("volume"): cv.string,
         vol.Optional("transport"): cv.string,
         vol.Optional("external_users", default=list): [EXTERNAL_USER_SCHEMA],
+        vol.Optional("area"): cv.string,
+        vol.Optional("ha_device"): cv.string,
+        vol.Optional("label", default=False): bool,
+        vol.Optional("room"): ROOM_OVERRIDE_SCHEMA,
     }
 )
 
 ROOM_SCHEMA = vol.Schema(
     {
         vol.Required("id"): _SLUG,
-        vol.Required("name"): cv.string,
+        vol.Optional("name"): cv.string,
         vol.Required("display"): _SLUG,
         vol.Optional("audio"): _SLUG,
         vol.Optional("sources"): vol.All(cv.ensure_list, [_SLUG]),
@@ -206,6 +228,9 @@ class Device:
     volume: str | None
     transport: str | None
     external_users: list[dict[str, Any]]
+    area: str | None = None
+    label: bool = False
+    room: dict[str, Any] = field(default_factory=dict)  # overrides, displays only
     feeds: dict[str, Link] = field(default_factory=dict)  # input port -> upstream
 
     @property
@@ -240,6 +265,7 @@ class Room:
     audio: str
     sources: list[str]
     default_source: str | None
+    area: str | None = None
 
 
 @dataclass
@@ -277,10 +303,88 @@ def _parse_link(text: str, devices: dict[str, Device]) -> Link:
     return Link(device_id, port)
 
 
-def parse_config(raw: dict[str, Any]) -> HouseConfig:
-    """Validate and build the house. ConfigError on anything unusable."""
+def _normalize_device(item: dict[str, Any]) -> dict[str, Any]:
+    """1.1 keys (power control/monitor, input control) onto the 1.0 ones."""
+    item = dict(item)
+    power = dict(item.get("power") or {})
+    control = power.pop("control", None)
+    if isinstance(control, dict):
+        by = control.get("by", CONTROLLER_HA)
+        power.setdefault("controller", by)
+        if control.get("on"):
+            power.setdefault("on", control["on"])
+        if control.get("off"):
+            power.setdefault("off", control["off"])
+    monitor = power.pop("monitor", None)
+    if isinstance(monitor, dict):
+        by = monitor.get("by", "ha")
+        if by == "ha" and monitor.get("template"):
+            power.setdefault("state", monitor["template"])
+        elif by == "ha" and monitor.get("entity"):
+            entity = monitor["entity"]
+            power.setdefault(
+                "state",
+                "{{ states('%s') not in ['off', 'standby', 'unavailable', 'unknown', ''] }}" % entity,
+            )
+        elif by in ("assumed", "none"):
+            power["trusted"] = False
+    if power:
+        item["power"] = power
+    input_fn = item.pop("input", None)
+    if isinstance(input_fn, dict):
+        control = input_fn.get("control") or {}
+        if control.get("by") == "none":
+            item.setdefault("input_policy", {})
+            item["input_policy"] = {**item["input_policy"], "manual": True}
+        monitor = input_fn.get("monitor") or {}
+        if monitor.get("readback"):
+            item.setdefault("input_readback", monitor["readback"])
+    for key in ("volume", "transport"):
+        if isinstance(item.get(key), dict):
+            item.pop(key)  # 1.1 function blocks: per-function control comes later
+    for port in (item.get("inputs") or {}).values():
+        if isinstance(port, dict) and "select" in port and "source" not in port and "option" not in port:
+            port["source"] = port.pop("select")
+    return item
+
+
+def _title(area_id: str) -> str:
+    return area_id.replace("_", " ").title()
+
+
+def _nearest_processor(devices: dict[str, Device], display: Device) -> str:
+    """The receiver feeding a display, else the display itself (its own speakers)."""
+    seen = {display.id}
+    queue = [link.device for link in display.feeds.values()]
+    while queue:
+        device_id = queue.pop(0)
+        if device_id in seen:
+            continue
+        seen.add(device_id)
+        device = devices[device_id]
+        if device.role == ROLE_PROCESSOR:
+            return device_id
+        queue.extend(link.device for link in device.feeds.values())
+    return display.id
+
+
+def parse_config(
+    raw: dict[str, Any],
+    area_of: Callable[[dict[str, Any]], str | None] | None = None,
+    area_name: Callable[[str], str | None] | None = None,
+) -> HouseConfig:
+    """Validate and build the house. ConfigError on anything unusable.
+
+    ``area_of`` gives a device's HA area when the config has none (from its HA
+    device or main entity); ``area_name`` the area's name.
+    """
+    raw = dict(raw or {})
+    raw["devices"] = [
+        _normalize_device(d)
+        for d in [*(raw.pop("equipment", None) or []), *(raw.get("devices") or [])]
+    ]
     try:
-        data = CONFIG_SCHEMA(raw or {})
+        data = CONFIG_SCHEMA(raw)
     except vol.Invalid as err:
         raise ConfigError(str(err)) from err
 
@@ -305,6 +409,9 @@ def parse_config(raw: dict[str, Any]) -> HouseConfig:
             volume=item.get("volume"),
             transport=item.get("transport"),
             external_users=list(item["external_users"]),
+            area=item.get("area") or (area_of(item) if area_of else None),
+            label=item["label"],
+            room=dict(item.get("room") or {}),
         )
 
     feeding: dict[Link, str] = {}
@@ -324,33 +431,64 @@ def parse_config(raw: dict[str, Any]) -> HouseConfig:
                 if "option" not in spec:
                     raise ConfigError(f"{device.id}.{port} needs `option` (its select text)")
 
-    rooms: dict[str, Room] = {}
+    # 1.0 rooms are folded into overrides on their display.
     for item in data["rooms"]:
-        for key in ("display", "audio"):
-            if item.get(key) and item[key] not in devices:
-                raise ConfigError(f"Room {item['id']}: unknown {key} {item[key]!r}")
-        rooms[item["id"]] = Room(
-            id=item["id"],
-            name=item["name"],
-            display=item["display"],
-            audio=item.get("audio") or item["display"],
-            sources=list(item.get("sources") or []),
-            default_source=item.get("default_source"),
+        display = devices.get(item["display"])
+        if display is None:
+            raise ConfigError(f"Room {item['id']}: unknown display {item['display']!r}")
+        if item.get("audio") and item["audio"] not in devices:
+            raise ConfigError(f"Room {item['id']}: unknown audio {item['audio']!r}")
+        override = {"id": item["id"]}
+        for key in ("name", "audio", "sources", "default_source"):
+            if item.get(key):
+                override[key] = item[key]
+        display.room = {**override, **display.room}
+
+    rooms: dict[str, Room] = {}
+    warnings: list[str] = []
+    for display in devices.values():
+        if display.role != ROLE_DISPLAY or display.room.get("not_a_room"):
+            continue
+        room_id = display.room.get("id") or display.area
+        if not room_id:
+            warnings.append(f"{display.id}: a display with no area is not a room yet")
+            continue
+        if room_id in rooms:
+            raise ConfigError(
+                f"Room {room_id!r} has two displays, {rooms[room_id].display} and {display.id}: "
+                "give one a different room id, or mark it not a room"
+            )
+        audio = display.room.get("audio") or _nearest_processor(devices, display)
+        if audio not in devices:
+            raise ConfigError(f"Room {room_id}: unknown audio {audio!r}")
+        name = display.room.get("name") or (
+            (area_name(display.area) if area_name and display.area else None)
+            or _title(display.area or room_id)
+        )
+        rooms[room_id] = Room(
+            id=room_id,
+            name=name,
+            display=display.id,
+            audio=audio,
+            sources=list(display.room.get("sources") or []),
+            default_source=display.room.get("default_source"),
+            area=display.area,
         )
 
     activities = {
         item["id"]: Activity(item["id"], item["name"], list(item["members"]))
         for item in data["activities"]
     }
-    house = HouseConfig(devices, rooms, activities)
+    house = HouseConfig(devices, rooms, activities, warnings=warnings)
 
     # Late import: graph needs the parsed house.
     from .graph import reachable_sources
 
     for room in rooms.values():
         reachable = reachable_sources(house, room.id)
+        hidden = devices[room.display].room.get("hidden_sources") or []
         if not room.sources:
-            room.sources = reachable
+            room.sources = [s for s in reachable if s not in hidden]
         for source in room.sources:
             if source not in devices:
                 raise ConfigError(f"Room {room.id}: unknown source {source!r}")

@@ -41,47 +41,64 @@ The event `theater_assistant_room_changed` (room, from, to, source) fires whenev
 
 A failed step is logged and the run carries on; the room then shows `degraded`.
 
-## Release
+## Rooms
 
-Displays first, then processors, sources, and switches last. A device stays on while another room's path uses it or an external user is active. `never_power` and `always_on` devices are never turned off. A device with `busy` states (e.g. a Blu-ray "starting") waits them out in the background, so the room's TV Off isn't held up, and never gets a second power command meanwhile. `unroute_on_release` moves every matrix output still on that source to the output's `park` input.
+A room is an HA area that has a display in it. Nothing else is set up for it:
+
+- **Audio** is the nearest receiver feeding the display, or the display itself (a TV on its own speakers).
+- **Sources** are every source the wiring can reach.
+- Overrides go on the display, under `room:` (`id`, `default_source`, `sources`, `hidden_sources`, `audio`, `not_a_room`).
+- An area with no display, such as a media closet, holds shared equipment but is not a room.
+- The room's entities sit under its display on the integration page.
+
+## Room off (the Control4 rule)
+
+Turning a room off turns off every device located in the room, plus every device elsewhere on the room's path that no other room is using. Displays go first, then processors, sources, and switches last. A device stays on while:
+- another room's path uses it;
+- an external user is active (a receiver kept on for music);
+- it is `never_power` or `always_on`.
+
+A device with `busy` states (e.g. a Blu-ray "starting") waits them out in the background, so the room's TV Off isn't held up, and never gets a second power command meanwhile. `unroute_on_release` moves every matrix output still on that source to the output's `park` input.
 
 ## Config
 
-See [examples/house.yaml](examples/house.yaml) for a whole house: three rooms, two receivers, an HDMI matrix, two Fire TVs, a Blu-ray, an Xbox and a PC.
+The integration page is a list of devices, one entry each. Each device says which room (HA area) it is in and what feeds its inputs. See [examples/house.yaml](examples/house.yaml) for a whole house: three rooms, a media closet, two receivers, an HDMI matrix, two Fire TVs, a Blu-ray, an Xbox and a PC.
 
 ```yaml
 devices:
+  - id: lr_tv
+    name: Living Room TV
+    role: display               # source | switch | processor | display
+    area: living_room           # defaults to the HA device's area
+    room: {id: living_room, default_source: lr_fire_tv}
+    entities: {main: media_player.sony_xr_65a80j}
+    inputs:
+      hdmi_3: {source: HDMI 3, match: contains, from: lr_receiver}
   - id: lr_receiver
     name: Living Room Receiver
-    role: processor            # source | switch | processor | display
+    role: processor
+    area: living_room
     entities: {main: media_player.living_room_receiver}
-    power: {warmup: 15}
     inputs:
       fire_tv: {source: FIRE TV, readback: "extInput:mediaBox", from: matrix.out_4}
-    input_readback:
-      action: rest_command.living_room_receiver_playing
-      value: "{{ ... response ... }}"
-rooms:
-  - id: living_room
-    name: Living Room
-    display: lr_tv
-    audio: lr_receiver
-    sources: [lr_fire_tv, theater_fire_tv, blu_ray]
 ```
 
-Import it all at once with `theater_assistant.import_config` (field `yaml`). The config is checked first, and nothing changes if it isn't usable:
+Power can also be written per function: `power: {control: {by: ha | none}, monitor: {by: ha, entity: binary_sensor.x} | {by: assumed}}`. A device HA never powers can still be watched (`never_power` with a monitor). `input: {control: {by: none}}` makes input selection a manual step.
+
+Import it all at once with `theater_assistant.import_config` (field `yaml`). 1.0 files with a `rooms:` list still import; each room moves onto its display. The config is checked first, and nothing changes if it isn't usable:
 
 - every room's sources must be reachable;
 - no output may feed two inputs;
-- every `from` must name a device and output.
+- every `from` must name a device and output;
+- one display per room.
 
-Afterwards, each device and room is a subentry on the integration page, where it can be edited on its own. Diagnostics export the whole config, ready to import again.
+Diagnostics export the whole config, ready to import again.
 
 ## Install
 
 Add `https://github.com/heatvent/ha-theater-assistant` as a custom repository of type **Integration** in the Marketplace, install **Theater Assistant**, restart Home Assistant, and add the integration.
 
-## Not in v1
+## Not yet
 
 - SofaBaton hubs as triggers, and IR commands through a hub (`controller: sofabaton` is accepted, but nothing is sent yet).
 - Releasing automatically when a path changes outside the integration (it happens at the next watch or Off).

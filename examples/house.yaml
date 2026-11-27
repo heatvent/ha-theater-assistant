@@ -5,11 +5,19 @@
 # the Fire TVs and the Blu-ray with the Living Room), even while only the Living Room has
 # moved over from the scripts.
 
+# Theater Assistant 1.1: a list of devices. Each device says which room (HA area) it is in
+# and what feeds its inputs. A room is an area with a display; its settings live on the
+# display (`room:`). The Media Closet (media_rack) has no display, so it isn't a room.
 devices:
   # Displays
   - id: lr_tv
     name: Living Room TV
     role: display
+    area: living_room
+    room:
+      id: living_room
+      sources: [lr_fire_tv, theater_fire_tv, blu_ray]
+      default_source: lr_fire_tv
     entities: {main: media_player.sony_xr_65a80j}
     power:
       warmup: 25
@@ -30,6 +38,11 @@ devices:
   - id: theater_tv
     name: Theater TV
     role: display
+    area: theater
+    room:
+      id: theater
+      sources: [theater_fire_tv, lr_fire_tv, blu_ray, xbox, plex_pc]
+      default_source: theater_fire_tv
     entities: {main: media_player.sony_xr_83a80l}
     power:
       warmup: 25
@@ -41,6 +54,11 @@ devices:
   - id: bar_tv
     name: Bar TV
     role: display
+    area: bar
+    room:
+      id: bar
+      sources: [theater_fire_tv, lr_fire_tv, blu_ray]
+      default_source: theater_fire_tv
     entities: {main: media_player.sony_xr_48a90k}
     power:
       warmup: 25
@@ -55,6 +73,7 @@ devices:
   - id: lr_receiver
     name: Living Room Receiver
     role: processor
+    area: living_room
     entities: {main: media_player.living_room_receiver}
     power: {warmup: 15}
     inputs:
@@ -82,6 +101,7 @@ devices:
   - id: theater_receiver
     name: Theater Receiver
     role: processor
+    area: theater
     entities: {main: media_player.theater_receiver}
     power: {warmup: 15}
     inputs:
@@ -127,6 +147,7 @@ devices:
   - id: matrix
     name: HDMI Matrix
     role: switch
+    area: media_rack
     entities: {power: switch.gofanco_matrix_power}
     power:
       warmup: 10
@@ -145,6 +166,7 @@ devices:
   - id: lr_fire_tv
     name: Living Room Fire TV
     role: source
+    area: media_rack
     entities: {main: media_player.living_room_fire_tv, remote: remote.living_room_fire_tv}
     power:
       warmup: 15
@@ -155,6 +177,7 @@ devices:
   - id: theater_fire_tv
     name: Theater Fire TV
     role: source
+    area: media_rack
     entities: {main: media_player.theater_fire_tv, remote: remote.theater_fire_tv}
     power:
       warmup: 15
@@ -165,6 +188,7 @@ devices:
   - id: blu_ray
     name: Blu-ray
     role: source
+    area: media_rack
     entities:
       main: media_player.blu_ray_player
       status: sensor.blu_ray_player_status
@@ -185,38 +209,18 @@ devices:
   - id: xbox
     name: Xbox
     role: source
+    area: media_rack
     # No HA control yet (SofaBaton IR later): the person uses its own remote.
     power: {controller: none}
 
   - id: plex_pc
     name: Plex PC (troubleshooting)
     role: source
+    area: media_rack
     power:
       # Never woken or slept by HA. Watched: on when it answers ping.
       never_power: true
       state: "{{ is_state('binary_sensor.plex_pc', 'on') }}"
-
-rooms:
-  - id: living_room
-    name: Living Room
-    display: lr_tv
-    audio: lr_receiver
-    sources: [lr_fire_tv, theater_fire_tv, blu_ray]
-    default_source: lr_fire_tv
-
-  - id: theater
-    name: Theater
-    display: theater_tv
-    audio: theater_receiver
-    sources: [theater_fire_tv, lr_fire_tv, blu_ray, xbox, plex_pc]
-    default_source: theater_fire_tv
-
-  - id: bar
-    name: Bar
-    display: bar_tv
-    audio: bar_tv
-    sources: [theater_fire_tv, lr_fire_tv, blu_ray]
-    default_source: theater_fire_tv
 
 activities:
   - id: theater_bar_fire_tv

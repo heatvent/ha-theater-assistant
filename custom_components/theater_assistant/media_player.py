@@ -30,7 +30,11 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     engine = entry.runtime_data
-    async_add_entities(RoomPlayer(engine, entry.entry_id, room) for room in engine.house.rooms)
+    for room in engine.house.rooms:
+        async_add_entities(
+            [RoomPlayer(engine, entry.entry_id, room)],
+            config_subentry_id=engine.room_subentry.get(room),
+        )
 
 
 class RoomPlayer(TheaterEntity, MediaPlayerEntity):

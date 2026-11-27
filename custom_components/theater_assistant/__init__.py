@@ -18,14 +18,27 @@ from homeassistant.core import (
     SupportsResponse,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import config_validation as cv, issue_registry as ir
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .engine import Engine
-from .model import ConfigError, HouseConfig, parse_config
-from .store import house_dict, import_config, load_yaml
+from .model import ConfigError, HouseConfig
+from .store import (
+    area_resolvers,
+    device_title,
+    fingerprint,
+    import_config,
+    load_yaml,
+    migrate_1_to_2,
+    parse_entry,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,9 +53,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:
+    """1 → 2: rooms are no longer subentries; each folds into its display."""
+    if entry.version == 1:
+        migrate_1_to_2(hass, entry)
+        hass.config_entries.async_update_entry(entry, version=2)
+        _LOGGER.info("Theater Assistant: rooms moved onto their displays")
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:
     try:
-        house = parse_config(house_dict(entry))
+        house = parse_entry(hass, entry)
     except ConfigError as err:
         _LOGGER.error("Theater Assistant config is not usable: %s", err)
         ir.async_create_issue(
@@ -60,11 +82,57 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
         for warning in house.warnings:
             _LOGGER.warning("Theater Assistant: %s", warning)
     engine = Engine(hass, house)
+    engine.fingerprint = fingerprint(entry)
+    by_device = {s.data.get("id"): s.subentry_id for s in entry.subentries.values()}
+    engine.room_subentry = {
+        room.id: by_device.get(room.display) for room in house.rooms.values()
+    }
+    engine.room_via = {room.id: _via_device(hass, house, room.display) for room in house.rooms.values()}
     entry.runtime_data = engine
     engine.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _place_room_devices(hass, entry, engine)
+    _update_titles(hass, entry, engine)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
+
+
+def _via_device(hass: HomeAssistant, house: HouseConfig, display_id: str):
+    """The display's own HA device, to link the room's device to it."""
+    main = house.devices[display_id].main
+    entry = er.async_get(hass).async_get(main) if main else None
+    device = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
+    if device is None or not device.identifiers:
+        return None
+    return next(iter(device.identifiers))
+
+
+@callback
+def _place_room_devices(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
+    """Room devices get their room's area (unless the user set one)."""
+    registry = dr.async_get(hass)
+    by_identifier = {
+        ident: device
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
+        for ident in device.identifiers
+    }
+    for room in engine.house.rooms.values():
+        device = by_identifier.get((DOMAIN, f"{entry.entry_id}_{room.id}"))
+        if device is not None and room.area and device.area_id is None:
+            registry.async_update_device(device.id, area_id=room.area)
+
+
+@callback
+def _update_titles(hass: HomeAssistant, entry: TheaterConfigEntry, engine: Engine) -> None:
+    """Device subentry titles say what, where and wiring."""
+    _area_of, area_name = area_resolvers(hass)
+    for subentry in list(entry.subentries.values()):
+        device_id = subentry.data.get("id")
+        if device_id not in engine.house.devices:
+            continue
+        title = device_title(engine.house, device_id, area_name)
+        if subentry.title != title:
+            hass.config_entries.async_update_subentry(entry, subentry, title=title)
 
 
 # An import adds every device and room one by one; reload once, after the last.
@@ -72,6 +140,9 @@ RELOAD_DELAY = 1.0
 
 
 async def _async_reload(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
+    engine = getattr(entry, "runtime_data", None)
+    if engine is not None and getattr(engine, "fingerprint", None) == fingerprint(entry):
+        return  # only titles changed
     pending = hass.data.setdefault(DOMAIN, {})
     if handle := pending.pop(entry.entry_id, None):
         handle()

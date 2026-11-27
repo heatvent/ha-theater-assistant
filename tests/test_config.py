@@ -42,8 +42,8 @@ def test_one_output_feeding_two_inputs_is_refused() -> None:
 
 def test_unreachable_source_is_refused() -> None:
     config = house_config()
-    room = next(r for r in config["rooms"] if r["id"] == "living_room")
-    room["sources"].append("xbox")
+    lr_tv = next(d for d in config["devices"] if d["id"] == "lr_tv")
+    lr_tv["room"]["sources"].append("xbox")
     with pytest.raises(ConfigError, match="can't reach"):
         parse_config(config)
 
@@ -64,11 +64,57 @@ async def test_import_replaces_the_config(hass: HomeAssistant, caplog, monkeypat
     await hass.async_block_till_done()
     # Reloaded once, after the last item: never with half a house.
     assert "not usable" not in caplog.text
-    assert len(entry.subentries) == 14
+    assert len(entry.subentries) == 11  # one per device; rooms are worked out
     assert hass.states.get("media_player.ta_living_room") is not None
 
     with pytest.raises(ServiceValidationError, match="Not imported"):
         await hass.services.async_call(
-            DOMAIN, "import_config", {"yaml": "rooms: [{id: x, name: X, display: nope}]"}, blocking=True
+            DOMAIN, "import_config", {"yaml": "devices: [{id: tv, name: TV, role: display, inputs: {h: {from: nope}}}]"}, blocking=True
         )
-    assert len(entry.subentries) == 14  # nothing changed
+    assert len(entry.subentries) == 11  # nothing changed
+
+
+
+def test_rooms_are_worked_out_from_areas() -> None:
+    """No room settings at all: an area with a display is a room."""
+    config = house_config()
+    for device in config["devices"]:
+        device.pop("room", None)
+    house = parse_config(config)
+    assert set(house.rooms) == {"living_room", "theater", "bar"}
+    assert house.rooms["living_room"].name == "Living Room"
+    assert house.rooms["living_room"].audio == "lr_receiver"
+    assert house.rooms["bar"].audio == "bar_tv"  # no receiver: the TV's own speakers
+    assert "media_rack" not in house.rooms  # no display there
+    assert set(house.rooms["living_room"].sources) == {"lr_fire_tv", "theater_fire_tv", "blu_ray"}
+
+
+def test_hidden_sources_and_area_names() -> None:
+    config = house_config()
+    lr_tv = next(d for d in config["devices"] if d["id"] == "lr_tv")
+    lr_tv["room"] = {"hidden_sources": ["blu_ray"]}
+    house = parse_config(config, area_name=lambda a: {"living_room": "Family Room"}.get(a))
+    assert house.rooms["living_room"].name == "Family Room"
+    assert "blu_ray" not in house.rooms["living_room"].sources
+
+
+def test_two_displays_in_one_room_are_refused() -> None:
+    config = house_config()
+    bar_tv = next(d for d in config["devices"] if d["id"] == "bar_tv")
+    bar_tv["room"] = {"id": "living_room"}
+    with pytest.raises(ConfigError, match="two displays"):
+        parse_config(config)
+
+
+def test_v10_and_v11_give_the_same_house() -> None:
+    import yaml as _yaml
+    from pathlib import Path
+
+    old = parse_config(_yaml.safe_load((Path(__file__).parent / "fixtures" / "house_v10.yaml").read_text()))
+    new = parse_config(_yaml.safe_load(HOUSE_YAML.read_text()))
+    for room_id in ("living_room", "theater", "bar"):
+        a, b = old.rooms[room_id], new.rooms[room_id]
+        assert (a.name, a.display, a.audio, a.sources, a.default_source) == (
+            b.name, b.display, b.audio, b.sources, b.default_source
+        ), room_id
+    assert set(old.devices) == set(new.devices)

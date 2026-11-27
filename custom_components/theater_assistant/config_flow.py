@@ -20,13 +20,13 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers.selector import ObjectSelector
 
-from .const import DOMAIN, SUBENTRY_DEVICE, SUBENTRY_ROOM
-from .model import DEVICE_SCHEMA, ROOM_SCHEMA, ConfigError, parse_config
-from .store import house_dict
+from .const import DOMAIN, SUBENTRY_DEVICE
+from .model import DEVICE_SCHEMA, ConfigError, parse_config
+from .store import area_resolvers, house_dict
 
 
 class TheaterAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
-    VERSION = 1
+    VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -42,7 +42,8 @@ class TheaterAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_supported_subentry_types(
         cls, config_entry: ConfigEntry
     ) -> dict[str, type[ConfigSubentryFlow]]:
-        return {SUBENTRY_DEVICE: DeviceFlow, SUBENTRY_ROOM: RoomFlow}
+        # Rooms are worked out from the devices (a room = an area with a display).
+        return {SUBENTRY_DEVICE: DeviceFlow}
 
 
 class _ItemFlow(ConfigSubentryFlow):
@@ -64,7 +65,7 @@ class _ItemFlow(ConfigSubentryFlow):
                 key = f"{self.kind}s"
                 others = [i for i in house[key] if not current or i.get("id") != current.get("id")]
                 house[key] = [*others, item]
-                parse_config(house)
+                parse_config(house, *area_resolvers(self.hass))
             except (vol.Invalid, ConfigError) as err:
                 errors["base"] = "invalid"
                 placeholders["error"] = str(err)
@@ -105,7 +106,3 @@ class DeviceFlow(_ItemFlow):
     kind = SUBENTRY_DEVICE
     schema = DEVICE_SCHEMA
 
-
-class RoomFlow(_ItemFlow):
-    kind = SUBENTRY_ROOM
-    schema = ROOM_SCHEMA

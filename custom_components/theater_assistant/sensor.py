@@ -19,11 +19,12 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     engine = entry.runtime_data
-    entities: list[SensorEntity] = [
-        RoomStatus(engine, entry.entry_id, room) for room in engine.house.rooms
-    ]
-    entities.append(DevicesSensor(engine, entry.entry_id, None, "devices"))
-    async_add_entities(entities)
+    for room in engine.house.rooms:
+        async_add_entities(
+            [RoomStatus(engine, entry.entry_id, room)],
+            config_subentry_id=engine.room_subentry.get(room),
+        )
+    async_add_entities([DevicesSensor(engine, entry.entry_id, None, "devices")])
 
 
 class RoomStatus(TheaterEntity, SensorEntity):

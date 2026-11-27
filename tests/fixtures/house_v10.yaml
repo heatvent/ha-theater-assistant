@@ -1,0 +1,227 @@
+# This house, as Theater Assistant config (spec section 5).
+# Import with: action theater_assistant.import_config, field yaml: <this file>.
+#
+# All three rooms are described so "in use" is always right (the Theater and the Bar share
+# the Fire TVs and the Blu-ray with the Living Room), even while only the Living Room has
+# moved over from the scripts.
+
+devices:
+  # Displays
+  - id: lr_tv
+    name: Living Room TV
+    role: display
+    entities: {main: media_player.sony_xr_65a80j}
+    power:
+      warmup: 25
+      # source_list only appears once the TV is fully on.
+      ready: "{{ state_attr(main, 'source_list') is not none }}"
+    inputs:
+      hdmi_3:
+        source: HDMI 3
+        match: contains
+        # With CEC the TV may show the receiver's name for HDMI 3.
+        aliases: [STR-AZ1000ES]
+        from: lr_receiver
+        # The TV must be on and on HDMI 3 before the receiver powers, or CEC makes the
+        # receiver the active source and it pops its Watch menu.
+        cec_order: sink_input_first
+    input_policy: {retries: 3, retry_delay: 3}
+
+  - id: theater_tv
+    name: Theater TV
+    role: display
+    entities: {main: media_player.sony_xr_83a80l}
+    power:
+      warmup: 25
+      ready: "{{ state_attr(main, 'source_list') is not none }}"
+    inputs:
+      hdmi_3: {source: HDMI 3, match: contains, aliases: [STR-AZ1000ES], from: theater_receiver}
+    input_policy: {retries: 3, retry_delay: 3}
+
+  - id: bar_tv
+    name: Bar TV
+    role: display
+    entities: {main: media_player.sony_xr_48a90k}
+    power:
+      warmup: 25
+      ready: "{{ state_attr(main, 'source_list') is not none }}"
+    inputs:
+      hdmi_3: {source: HDMI 3, match: contains, from: matrix.out_1}
+    input_policy: {retries: 3, retry_delay: 3}
+
+  # Receivers. HA's songpal `source` is wrong during AirPlay, so the input is read back from
+  # the receiver's own API, and only selected again if it is different (the AZ1000ES pops its
+  # Watch menu when the current input is selected again).
+  - id: lr_receiver
+    name: Living Room Receiver
+    role: processor
+    entities: {main: media_player.living_room_receiver}
+    power: {warmup: 15}
+    inputs:
+      fire_tv: {source: FIRE TV, readback: "extInput:mediaBox", from: matrix.out_4}
+    input_readback:
+      action: rest_command.living_room_receiver_playing
+      value: >-
+        {% set c = response.content if response is mapping and 'content' in response else '' %}
+        {% if c is string and c[:1] == '{' %}{% set c = c | from_json %}{% endif %}
+        {% set r = c.result[0] if c is mapping and 'result' in c else [] %}
+        {{ (r | selectattr('output', 'eq', 'extOutput:zone?zone=1') | map(attribute='uri') | list + [''])[0] }}
+    input_policy: {only_if_different: true, retries: 3, retry_delay: 3}
+    extras:
+      sound_mode:
+        action: media_player.select_sound_mode
+        field: sound_mode
+        by_input: {fire_tv: Auto Format Decoding for Movie}
+    external_users:
+      - id: living_room_music
+        active: "{{ states('media_player.living_room_speakers') not in ['off', 'unavailable', 'unknown'] }}"
+        on_take:
+          - {action: media_player.turn_off, target: {entity_id: media_player.living_room_speakers}}
+        input_unreliable_while_active: true
+
+  - id: theater_receiver
+    name: Theater Receiver
+    role: processor
+    entities: {main: media_player.theater_receiver}
+    power: {warmup: 15}
+    inputs:
+      fire_tv: {source: FIRE TV, readback: "extInput:mediaBox", from: matrix.out_3}
+      xbox: {source: XBOX, readback: "extInput:game", from: xbox}
+      # Its read-back value isn't known yet: selected every time, as theater_watch does.
+      pc: {source: PC, always_select: true, from: plex_pc}
+    input_readback:
+      action: rest_command.theater_receiver_playing
+      value: >-
+        {% set c = response.content if response is mapping and 'content' in response else '' %}
+        {% if c is string and c[:1] == '{' %}{% set c = c | from_json %}{% endif %}
+        {% set r = c.result[0] if c is mapping and 'result' in c else [] %}
+        {{ (r | selectattr('output', 'eq', 'extOutput:zone?zone=1') | map(attribute='uri') | list + [''])[0] }}
+    input_policy: {only_if_different: true, retries: 3, retry_delay: 3}
+    extras:
+      sound_mode:
+        action: media_player.select_sound_mode
+        field: sound_mode
+        by_input:
+          fire_tv: Auto Format Decoding for Movie
+          xbox: Auto Format Decoding
+          pc: 2ch Stereo
+        delay_before: 2
+    external_users:
+      - id: theater_music
+        active: "{{ states('media_player.theater_speakers') not in ['off', 'unavailable', 'unknown'] }}"
+        on_take:
+          - {action: media_player.turn_off, target: {entity_id: media_player.theater_speakers}}
+        input_unreliable_while_active: true
+      - id: turntable
+        active: "{{ is_state_attr('media_player.theater_receiver', 'source', 'RETRO HIFI') and is_state('switch.retro_hi_fi', 'on') }}"
+        # Shut the turntable down; the receiver stays on for TV (as theater_watch does).
+        on_take:
+          - action: switch.turn_off
+            target: {entity_id: [switch.retro_hi_fi, switch.niles_spk_1]}
+          - action: input_select.select_option
+            target: {entity_id: input_select.whole_home_source}
+            data: {option: "Off"}
+            condition: "{{ is_state('input_select.whole_home_source', 'Retro Hi-Fi') }}"
+
+  # The gofanco 4x4 HDMI matrix. One select per output; options are the input names.
+  - id: matrix
+    name: HDMI Matrix
+    role: switch
+    entities: {power: switch.gofanco_matrix_power}
+    power:
+      warmup: 10
+      settle: 3
+      # No special rule: on while any room's path goes through it, off when none does.
+    inputs:
+      in_1: {option: Theater Fire TV Cube, from: theater_fire_tv}
+      in_2: {option: Living Room Fire TV Cube, from: lr_fire_tv}
+      in_4: {option: Sony 4K Blu-ray, from: blu_ray}
+    outputs:
+      out_1: {select: select.gofanco_matrix_output_1_source, park: in_1}
+      out_3: {select: select.gofanco_matrix_output_3_source, park: in_1}
+      out_4: {select: select.gofanco_matrix_output_4_source, park: in_2}
+
+  # Sources
+  - id: lr_fire_tv
+    name: Living Room Fire TV
+    role: source
+    entities: {main: media_player.living_room_fire_tv, remote: remote.living_room_fire_tv}
+    power:
+      warmup: 15
+      on_extra:
+        - {action: remote.send_command, target: remote, data: {command: WAKEUP}}
+    transport: media_player.living_room_fire_tv
+
+  - id: theater_fire_tv
+    name: Theater Fire TV
+    role: source
+    entities: {main: media_player.theater_fire_tv, remote: remote.theater_fire_tv}
+    power:
+      warmup: 15
+      on_extra:
+        - {action: remote.send_command, target: remote, data: {command: WAKEUP}}
+    transport: media_player.theater_fire_tv
+
+  - id: blu_ray
+    name: Blu-ray
+    role: source
+    entities:
+      main: media_player.blu_ray_player
+      status: sensor.blu_ray_player_status
+    power:
+      # Woken after the room's TV, then 4 s (it re-wakes TVs over CEC otherwise).
+      wake: last
+      wake_delay: 4
+      warmup: 40
+      # It takes remote keys, or the integration gave up and reports half-on.
+      ready: "{{ state_attr(main, 'remote_control') == true or is_state(status, 'half_on') }}"
+      degraded: "{{ is_state(status, 'half_on') }}"
+      # Off is refused while starting; never send a second power command meanwhile.
+      busy: {entity: sensor.blu_ray_player_status, states: [starting, stopping], timeout: 100}
+      # On release, point matrix outputs elsewhere so a half-on player can't wake rooms over CEC.
+      unroute_on_release: true
+    transport: media_player.blu_ray_player
+
+  - id: xbox
+    name: Xbox
+    role: source
+    # No HA control yet (SofaBaton IR later): the person uses its own remote.
+    power: {controller: none}
+
+  - id: plex_pc
+    name: Plex PC (troubleshooting)
+    role: source
+    power:
+      # Never woken or slept by HA. Watched: on when it answers ping.
+      never_power: true
+      state: "{{ is_state('binary_sensor.plex_pc', 'on') }}"
+
+rooms:
+  - id: living_room
+    name: Living Room
+    display: lr_tv
+    audio: lr_receiver
+    sources: [lr_fire_tv, theater_fire_tv, blu_ray]
+    default_source: lr_fire_tv
+
+  - id: theater
+    name: Theater
+    display: theater_tv
+    audio: theater_receiver
+    sources: [theater_fire_tv, lr_fire_tv, blu_ray, xbox, plex_pc]
+    default_source: theater_fire_tv
+
+  - id: bar
+    name: Bar
+    display: bar_tv
+    audio: bar_tv
+    sources: [theater_fire_tv, lr_fire_tv, blu_ray]
+    default_source: theater_fire_tv
+
+activities:
+  - id: theater_bar_fire_tv
+    name: Theater + Bar Fire TV
+    members:
+      - {room: theater, source: theater_fire_tv}
+      # The Theater speakers cover the basement; the Bar TV is a second picture.
+      - {room: bar, source: theater_fire_tv, mute: true}

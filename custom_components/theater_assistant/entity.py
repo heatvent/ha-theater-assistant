@@ -21,12 +21,15 @@ class TheaterEntity(Entity):
         self._attr_unique_id = f"{entry_id}_{scope}_{key}"
         if room_id:
             room = engine.house.rooms[room_id]
-            self._attr_device_info = DeviceInfo(
+            info = DeviceInfo(
                 identifiers={(DOMAIN, f"{entry_id}_{room_id}")},
                 name=room.name,
                 manufacturer="Theater Assistant",
                 model="Room",
             )
+            if via := engine.room_via.get(room_id):
+                info["via_device"] = via
+            self._attr_device_info = info
         else:
             self._attr_device_info = DeviceInfo(
                 identifiers={(DOMAIN, entry_id)},

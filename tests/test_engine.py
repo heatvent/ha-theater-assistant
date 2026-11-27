@@ -6,7 +6,10 @@ import asyncio
 
 import pytest
 
+from pathlib import Path
+
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.theater_assistant import engine as engine_module
@@ -28,11 +31,13 @@ from .world import (
 )
 
 
-def entry_for(config: dict) -> MockConfigEntry:
+def entry_for(config: dict, version: int = 2) -> MockConfigEntry:
+    """A config entry: one device subentry each (version 2), plus room subentries (1.0)."""
     return MockConfigEntry(
         domain=DOMAIN,
         unique_id=DOMAIN,
         title="Theater Assistant",
+        version=version,
         options={"activities": config.get("activities", [])},
         subentries_data=[
             *(
@@ -41,7 +46,7 @@ def entry_for(config: dict) -> MockConfigEntry:
             ),
             *(
                 {"data": r, "subentry_type": "room", "title": r["name"], "unique_id": f"room_{r['id']}"}
-                for r in config["rooms"]
+                for r in config.get("rooms", [])
             ),
         ],
     )
@@ -379,3 +384,94 @@ async def test_never_powered_device_can_still_be_watched(hass: HomeAssistant, wo
     await engine(world).async_watch("theater", "plex_pc")
     await engine(world).async_room_off("theater")
     assert not [c for c in world.calls if "plex" in c[1]]
+
+
+
+# 1.1: rooms worked out from devices
+
+
+async def test_v10_entry_is_migrated(hass: HomeAssistant, monkeypatch) -> None:
+    """A 1.0 entry (device + room subentries) folds each room into its display."""
+    import yaml as _yaml
+
+    monkeypatch.setattr(engine_module, "POLL_INTERVAL", 0.01)
+    w = World(hass)
+    w.setup()
+    old = _yaml.safe_load((Path(__file__).parent / "fixtures" / "house_v10.yaml").read_text())
+    entry = entry_for(old, version=1)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.version == 2
+    types = {s.subentry_type for s in entry.subentries.values()}
+    assert types == {"device"}
+    lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
+    assert lr_tv.data["room"]["id"] == "living_room"
+    assert lr_tv.data["room"]["sources"] == ["lr_fire_tv", "theater_fire_tv", "blu_ray"]
+    assert hass.states.get("media_player.ta_living_room").attributes["source_list"] == [
+        "Living Room Fire TV",
+        "Theater Fire TV",
+        "Blu-ray",
+    ]
+
+
+async def test_room_entities_sit_on_the_display(hass: HomeAssistant, world: World) -> None:
+    entry = world.entry
+    lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
+    registry = er.async_get(hass)
+    for entity_id in (
+        "media_player.ta_living_room",
+        "sensor.ta_living_room_av_status",
+        "select.ta_living_room_activity",
+    ):
+        assert registry.async_get(entity_id).config_subentry_id == lr_tv.subentry_id, entity_id
+    assert registry.async_get("sensor.theater_assistant_devices").config_subentry_id is None
+    device = dr.async_get(hass).async_get(registry.async_get("media_player.ta_living_room").device_id)
+    assert device.area_id == "living_room"
+
+
+async def test_titles_say_what_where_and_wiring(hass: HomeAssistant, world: World) -> None:
+    titles = {s.data["id"]: s.title for s in world.entry.subentries.values()}
+    assert titles["lr_receiver"] == "Living Room Receiver · Living Room · fed by HDMI Matrix out 4"
+    assert titles["matrix"].startswith("HDMI Matrix · Media Rack · fed by ")
+    assert titles["xbox"] == "Xbox · Media Rack"
+
+
+async def test_room_off_turns_off_everything_in_the_room(hass: HomeAssistant, world: World) -> None:
+    """The C4 rule: a device in the room that isn't on the current path goes off too."""
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set("media_player.lr_turntable_amp", "on")
+    eng = engine(world)
+    from custom_components.theater_assistant.model import Device
+
+    eng.house.devices["lr_amp"] = Device(
+        id="lr_amp",
+        name="LR Amp",
+        role="processor",
+        entities={"main": "media_player.lr_turntable_amp"},
+        power={"controller": "ha", "warmup": 1, "on_extra": []},
+        inputs={},
+        input_readback=None,
+        input_policy={"only_if_different": True, "retries": 1, "retry_delay": 0, "timeout": 1},
+        outputs={"out": {}},
+        extras={},
+        volume=None,
+        transport=None,
+        external_users=[],
+        area="living_room",
+    )
+    eng._locks["lr_amp"] = asyncio.Lock()
+    await eng.async_room_off("living_room")
+    await settle(hass)
+    assert world.state("media_player.lr_turntable_amp") == "off"
+    assert world.state(LR_CUBE) == "off"
+
+
+async def test_watching_a_source_that_is_off_is_degraded(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", None, rx_input="PC")
+    world.set("binary_sensor.plex_pc", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ta_theater_av_status").state == "degraded"
+    world.set("binary_sensor.plex_pc", "on")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ta_theater_av_status").state == "on"

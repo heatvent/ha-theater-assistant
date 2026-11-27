@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - 2026-11-27
+
+- **A list of devices.** The integration page has one entry per device; each says which room (HA area) it is in and what feeds its inputs. Titles read like "Living Room Receiver · Living Room · fed by HDMI Matrix out 4".
+- **Rooms are worked out:** a room is an area with a display. Audio is the receiver feeding the display, or the display itself; sources are everything the wiring reaches. Overrides live on the display (`room:`). The room's entities sit under its display, and its device gets the area.
+- **Room off follows the Control4 rule:** everything located in the room goes off, plus whatever elsewhere on its path no other room uses. never_power, always_on and active external users are still kept.
+- A room watching a source that reports off shows `degraded`.
+- `input: {control: {by: none}}` makes input selection a manual step; `power: {control, monitor}` is accepted.
+- 1.0 entries are migrated on load: each room moves onto its display. 1.0 YAML with `rooms:` still imports.
+
 ## 1.0.3 - 2026-11-27
 
 - A device that HA never powers can still be watched: its `power.state` template is shown as its on/off (e.g. the Plex PC from `binary_sensor.plex_pc`). It is still never turned on or off.

@@ -122,6 +122,11 @@ class Engine:
         self._traces: dict[str, Trace] = {}
         self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
+        # Set by setup: the config this engine was built from, each room's display
+        # subentry (its entities go there), and the display's own HA device.
+        self.fingerprint: str | None = None
+        self.room_subentry: dict[str, str | None] = {}
+        self.room_via: dict[str, tuple[str, str] | None] = {}
         self._unsub: CALLBACK_TYPE | None = None
 
     # Lifecycle and listeners
@@ -361,8 +366,12 @@ class Engine:
         if not self.traced(room_id).on:
             return ROOM_OFF
         last = self.history[room_id][-1] if self.history[room_id] else None
-        if last and last.kind == "watch" and last.degraded and last.source == self.traced(room_id).source:
+        trace = self.traced(room_id)
+        if last and last.kind == "watch" and last.degraded and last.source == trace.source:
             return ROOM_DEGRADED
+        source = self.house.devices.get(trace.source or "")
+        if source is not None and self.device_on_reported(source) is False:
+            return ROOM_DEGRADED  # watching a source that is off
         return ROOM_ON
 
     # Actions
@@ -513,6 +522,10 @@ class Engine:
     async def _set_input(self, device: Device, hop: Hop, run: Run) -> None:
         spec = device.inputs[hop.input]
         policy = device.input_policy
+        if policy.get("manual"):
+            name = spec.get("source") or spec.get("option") or hop.input
+            run.step(device.id, f"input {hop.input}", "manual", f"set {name} by hand")
+            return
         async with self._locks[device.id]:
             if device.per_output_select:
                 select = device.outputs[hop.output]["select"]
@@ -756,7 +769,12 @@ class Engine:
         self.starting.discard(room_id)
         self.stopping.add(room_id)
         self._notify()
-        devices = list(dict.fromkeys([room.display, *trace.devices, room.audio]))
+        # The Control4 rule: everything located in the room, plus what its path used
+        # elsewhere. _release keeps whatever another room or an external user needs.
+        located = [
+            d.id for d in self.house.devices.values() if room.area and d.area == room.area
+        ]
+        devices = list(dict.fromkeys([room.display, *trace.devices, room.audio, *located]))
         await self._release(devices, room_id, run)
         run.finished = True
         run.duration = round(time.monotonic() - run.started, 1)
