@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2 - 2026-11-27
+
+- Moving a room device under its display uses the device's single subentry (`config_subentry_id`), as HA 2026.11 expects, instead of the deprecated `config_entries_subentries`.
+
 ## 1.1.1 - 2026-11-27
 
 - The room device links to its TV with `via_device_id`; 1.1.0 used `via_device`, which HA 2026.11 warns about.

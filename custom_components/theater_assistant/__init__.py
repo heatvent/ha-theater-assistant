@@ -113,15 +113,9 @@ def _move_room_devices(hass: HomeAssistant, entry: TheaterConfigEntry, engine: E
         for room_id, subentry_id in engine.room_subentry.items():
             if (DOMAIN, f"{entry.entry_id}_{room_id}") not in device.identifiers or not subentry_id:
                 continue
-            current = device.config_entries_subentries.get(entry.entry_id, set())
-            if subentry_id not in current:
-                registry.async_update_device(
-                    device.id, add_config_entry_id=entry.entry_id, add_config_subentry_id=subentry_id
-                )
-            for other in current - {subentry_id}:
-                registry.async_update_device(
-                    device.id, remove_config_entry_id=entry.entry_id, remove_config_subentry_id=other
-                )
+            # A device belongs to one config entry and one subentry.
+            if device.config_subentry_id != subentry_id:
+                registry.async_update_device(device.id, new_config_subentry_id=subentry_id)
 
 
 @callback

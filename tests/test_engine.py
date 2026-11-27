@@ -475,3 +475,16 @@ async def test_watching_a_source_that_is_off_is_degraded(hass: HomeAssistant, wo
     world.set("binary_sensor.plex_pc", "on")
     await hass.async_block_till_done()
     assert hass.states.get("sensor.ta_theater_av_status").state == "on"
+
+
+async def test_existing_room_device_moves_under_its_display(hass: HomeAssistant, world: World) -> None:
+    """A room device made before 1.1 (at entry level) is moved into the display's subentry."""
+    entry = world.entry
+    registry = dr.async_get(hass)
+    device_id = er.async_get(hass).async_get("media_player.ta_living_room").device_id
+    registry.async_update_device(device_id, new_config_subentry_id=None)
+    assert registry.async_get(device_id).config_subentry_id is None
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
+    assert registry.async_get(device_id).config_subentry_id == lr_tv.subentry_id
