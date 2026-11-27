@@ -324,19 +324,48 @@ v1 can leave the existing SofaBaton automations alone and just change what they 
 
 ## 10. Setup UI
 
-### 10.1 Config entry
-One entry, "Theater Assistant" (one per house). Devices and rooms are **config subentries** (HA ≥ 2025.2), each with its own add/edit/delete flow on the integration page.
+### 10.1 Layout (user, 2026-11-27)
 
-### 10.2 Device subentry flow
-1. Name, role, and the main entity (entity selector). The domain fills in defaults: a media_player gets turn_on/off and select_source from its `source_list`; a select's options become inputs.
-2. Ports:
-   - inputs: pick from the entity's `source_list` or select options and name them;
-   - outputs: a count, or the matrix output selects.
-3. **"What feeds this input?"** For each input port, pick a device and output. Connections are entered from the receiving end, which matches how people think about wiring ("HDMI 3 comes from the receiver").
-4. Advanced (collapsed): warmup/settle, read-back, only-if-different, retries, wake-last, busy states, park/un-route, controller per function, external users (as templates).
+The settings follow how a person thinks about the house, in three steps:
+1. **Rooms**
+2. **Equipment in the rooms**
+3. **Connections**
 
-### 10.3 Room subentry flow
-Name, display device, audio device, the source checklist (pre-filled with reachable sources), default source, SofaBaton hub and activity mapping.
+One config entry per house; rooms and equipment are **config subentries**, each with its own add/edit/delete flow.
+
+**Rooms come from HA areas.** "Add room" picks an HA area (area selector), and the room's name and id come from it. Equipment can sit in an area that isn't a room, such as the Media Closet holding the matrix, receivers and Fire TVs. It is used by rooms through connections, not by where it sits.
+
+**Equipment is an HA device, or a label.** "Add equipment" asks one question first:
+- **HA device:** pick it with the device selector, e.g. the Sony receiver device. Its entities fill in the controls below, and the equipment's area defaults to the HA device's area.
+- **Label only:** a name and an area, and nothing in HA. HA never controls or monitors it. It's used for passive items like a wall plate, a splitter or an HDMI extender, and for anything without an integration. It still has inputs and outputs, so paths trace through it.
+
+**Each function is set separately: who controls it, and who monitors it.** Power, input selection, volume and transport each have:
+
+| | Choices |
+|---|---|
+| **Controlled by** | HA (an entity or action, prefilled from the device) · SofaBaton (hub + hub device + command) · Not controlled (shown as "manual" in the plan) |
+| **Monitored by** | An HA entity or template (prefilled from the device) · Assumed (on while in use) · Not monitored |
+
+Power has a third setting, **Never power**. With it, HA never turns the device on or off even if a power action exists. The Plex PC needs it.
+
+This house's cases:
+- **Xbox:** power controlled by SofaBaton (Theater hub, IR port 1), monitored by HA through the Xbox integration (`binary_sensor.media_closet_xbox` / `sensor.media_closet_xbox_status`). So the plan can wait for it to really be on, and a room trace can tell when it's off.
+- **Plex PC:** monitored by HA (`binary_sensor.plex_pc`; HASS.Agent could add more), with power set to never. The restart/shutdown buttons that exist must never be used.
+- **Fire TVs, TVs, receivers, matrix, Blu-ray:** controlled and monitored by HA.
+- **The turntable (Retro Hi-Fi):** label-only equipment, or an HA switch, feeding the Theater receiver's RETRO HIFI input.
+
+**Inputs and outputs live on the equipment.** For an HA device, inputs are prefilled from its `source_list` or select options. You keep the ones that matter and can rename them, e.g. "HDMI 3 (eARC/ARC)" → "From receiver". Outputs default to one ("HDMI out"); a matrix gets one per output select.
+
+**Connections are made from the input side.** Each input has a "fed by" picker listing every equipment output, label-only equipment included. This keeps the wiring step separate from adding equipment, so the equipment can be added first and the cables done after.
+
+### 10.2 Room settings
+- The area.
+- **Display** and **audio** equipment, chosen from equipment in that area first, then any equipment.
+- The source checklist, pre-filled with every source the wiring can reach.
+- The default source, and the SofaBaton hub with its activity mapping.
+
+### 10.3 Advanced, per equipment (collapsed)
+Warmup/settle, read-back, only-if-different / always-select, retries, wake-last, busy states, park/un-route on release, and external users (as templates).
 
 ### 10.4 Later
 An integration panel showing the wiring graph with live use. Read-only first, editable later.
