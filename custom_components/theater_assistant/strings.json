@@ -1,0 +1,114 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Theater Assistant",
+        "description": "Adds Theater Assistant for this house. Then add devices and rooms on the integration page, or import them all at once with the theater_assistant.import_config action."
+      }
+    },
+    "abort": {
+      "already_configured": "Theater Assistant is already set up.",
+      "single_instance_allowed": "Theater Assistant is already set up."
+    }
+  },
+  "config_subentries": {
+    "device": {
+      "entry_type": "Device",
+      "initiate_flow": {"user": "Add device"},
+      "step": {
+        "user": {
+          "title": "Device",
+          "description": "The device as an object: id, name, role, entities, power, inputs (each with `from`), outputs. See the README. {error}",
+          "data": {"config": "Device"}
+        },
+        "reconfigure": {
+          "title": "Device",
+          "description": "{error}",
+          "data": {"config": "Device"}
+        }
+      },
+      "error": {"invalid": "Not saved: {error}"},
+      "abort": {"reconfigure_successful": "Saved."}
+    },
+    "room": {
+      "entry_type": "Room",
+      "initiate_flow": {"user": "Add room"},
+      "step": {
+        "user": {
+          "title": "Room",
+          "description": "The room as an object: id, name, display, audio, sources, default_source. {error}",
+          "data": {"config": "Room"}
+        },
+        "reconfigure": {
+          "title": "Room",
+          "description": "{error}",
+          "data": {"config": "Room"}
+        }
+      },
+      "error": {"invalid": "Not saved: {error}"},
+      "abort": {"reconfigure_successful": "Saved."}
+    }
+  },
+  "entity": {
+    "sensor": {
+      "av_status": {
+        "state": {
+          "off": "Off",
+          "starting": "Starting",
+          "on": "On",
+          "degraded": "Degraded",
+          "stopping": "Turning off"
+        }
+      }
+    }
+  },
+  "issues": {
+    "config_error": {
+      "title": "Theater Assistant config is not usable",
+      "description": "{error}\n\nFix it with theater_assistant.import_config, or edit the device or room."
+    }
+  },
+  "services": {
+    "watch": {
+      "name": "Watch",
+      "description": "Watch a source in a room: works out the path, powers on what is needed, sets and checks every input.",
+      "fields": {
+        "room": {"name": "Room", "description": "Room id or name."},
+        "source": {"name": "Source", "description": "Source device id or name."},
+        "mute": {"name": "Mute", "description": "Mute the room's audio once it is on."}
+      }
+    },
+    "room_off": {
+      "name": "Room off",
+      "description": "Turn a room off, and everything it used that no other room or music zone still uses.",
+      "fields": {"room": {"name": "Room", "description": "Room id or name."}}
+    },
+    "activity": {
+      "name": "Multi-room activity",
+      "description": "Start a multi-room activity.",
+      "fields": {"activity": {"name": "Activity", "description": "Activity id."}}
+    },
+    "all_off": {"name": "All off", "description": "Turn every room off."},
+    "release": {
+      "name": "Release",
+      "description": "Turn a device off if no room or music zone uses it (for debugging).",
+      "fields": {"device": {"name": "Device", "description": "Device id."}}
+    },
+    "plan": {
+      "name": "Plan (dry run)",
+      "description": "Show what watching a source in a room would do, without doing it.",
+      "fields": {
+        "room": {"name": "Room", "description": "Room id or name."},
+        "source": {"name": "Source", "description": "Source device id or name."}
+      }
+    },
+    "import_config": {
+      "name": "Import config",
+      "description": "Replace all devices, rooms and activities with this config. It is checked first; nothing changes if it is not usable.",
+      "fields": {
+        "yaml": {"name": "YAML", "description": "The config as YAML text."},
+        "config": {"name": "Config", "description": "The config as an object."}
+      }
+    }
+  }
+}

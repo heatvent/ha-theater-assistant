@@ -1,0 +1,48 @@
+watch:
+  fields:
+    room:
+      required: true
+      example: living_room
+      selector: {text: {}}
+    source:
+      required: true
+      example: lr_fire_tv
+      selector: {text: {}}
+    mute:
+      selector: {boolean: {}}
+room_off:
+  fields:
+    room:
+      required: true
+      example: living_room
+      selector: {text: {}}
+activity:
+  fields:
+    activity:
+      required: true
+      example: theater_bar_fire_tv
+      selector: {text: {}}
+all_off:
+release:
+  fields:
+    device:
+      required: true
+      example: blu_ray
+      selector: {text: {}}
+plan:
+  fields:
+    room:
+      required: true
+      example: living_room
+      selector: {text: {}}
+    source:
+      required: true
+      example: blu_ray
+      selector: {text: {}}
+import_config:
+  fields:
+    yaml:
+      example: "devices: [...]\nrooms: [...]"
+      selector: {text: {multiline: true}}
+    config:
+      selector: {object: {}}

@@ -1,0 +1,14 @@
+{
+  "domain": "theater_assistant",
+  "name": "Theater Assistant",
+  "codeowners": ["@heatvent"],
+  "config_flow": true,
+  "documentation": "https://github.com/heatvent/ha-theater-assistant",
+  "integration_type": "hub",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/heatvent/ha-theater-assistant/issues",
+  "loggers": ["custom_components.theater_assistant"],
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

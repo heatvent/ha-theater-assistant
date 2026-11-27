@@ -1,0 +1,10 @@
+# Changelog
+
+## 1.0.0 - 2026-11-27
+
+- First release: devices, rooms and the cables between them, as config subentries or imported from YAML (`theater_assistant.import_config`).
+- Watch: path from the source to the room's display, power in order (`cec_order: sink_input_first`, `wake: last`), inputs read back and only sent if different, with retries, and per-input extras such as sound mode.
+- Room off and release: shared devices stay on while any room's path uses them, or an external user such as a music zone is active. Busy devices are turned off in the background, and `unroute_on_release` moves matrix outputs away from a source.
+- State worked out from the devices, never stored: room on/off, current source, and who uses what.
+- Per room: `media_player.ta_<room>`, `sensor.ta_<room>_av_status` and `select.ta_<room>_activity`, plus `sensor.theater_assistant_devices`.
+- Actions: watch, room_off, activity (multi-room, with mute), all_off, release, plan (dry run) and import_config. The event `theater_assistant_room_changed` fires on every room change.

@@ -1,0 +1,757 @@
+"""The engine: watch, room off, release, and the state worked out from devices.
+
+Nothing about who uses what is stored. Each room is traced from what the
+devices report: the display's input, then each switch point's input, back to
+a source. A device is in use while a room whose display is on (and whose Off
+is not running) traces through it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+import logging
+import time
+from typing import Any
+
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.template import Template
+
+from .const import (
+    EVENT_ROOM_CHANGED,
+    OFF_STATES,
+    POLL_INTERVAL,
+    RELEASE_ORDER,
+    ROLE_SOURCE,
+    ROOM_DEGRADED,
+    ROOM_OFF,
+    ROOM_ON,
+    ROOM_STARTING,
+    ROOM_STOPPING,
+    RUN_HISTORY,
+    SOURCE_OTHER,
+)
+from .graph import Hop, Plan, make_plan
+from .model import Device, HouseConfig
+
+_LOGGER = logging.getLogger(__name__)
+
+MUTE_RETRY_SEC = 3
+
+
+@dataclass
+class Trace:
+    """What a room is doing, from the devices."""
+
+    on: bool
+    source: str | None = None  # a source device id, SOURCE_OTHER, or None when off
+    devices: list[str] = field(default_factory=list)
+    outputs: dict[str, str] = field(default_factory=dict)  # matrix device.output -> input
+
+
+@dataclass
+class Run:
+    room: str
+    kind: str
+    source: str | None
+    started: float = field(default_factory=time.monotonic)
+    wall: str = field(default_factory=lambda: time.strftime("%Y-%m-%d %H:%M:%S"))
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    degraded: list[str] = field(default_factory=list)
+    finished: bool = False
+    duration: float | None = None
+
+    def step(self, device: str, what: str, result: str, detail: str = "") -> None:
+        self.steps.append(
+            {
+                "t": round(time.monotonic() - self.started, 1),
+                "device": device,
+                "step": what,
+                "result": result,
+                **({"detail": detail} if detail else {}),
+            }
+        )
+        if result in ("failed", "timeout", "degraded"):
+            self.degraded.append(f"{device}: {what} {result}")
+        _LOGGER.debug("[%s %s] %s %s: %s %s", self.room, self.kind, device, what, result, detail)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "source": self.source,
+            "started": self.wall,
+            "duration": self.duration,
+            "degraded": self.degraded,
+            "steps": self.steps,
+        }
+
+
+def poll_interval() -> float:
+    return POLL_INTERVAL
+
+
+def _is_true(value: Any) -> bool:
+    return str(value).strip().lower() in ("true", "on", "1", "yes")
+
+
+class Engine:
+    """One per config entry."""
+
+    def __init__(self, hass: HomeAssistant, house: HouseConfig) -> None:
+        self.hass = hass
+        self.house = house
+        self._locks: dict[str, asyncio.Lock] = {d: asyncio.Lock() for d in house.devices}
+        self._room_tasks: dict[str, asyncio.Task] = {}
+        self._background: set[asyncio.Task] = set()
+        self.stopping: set[str] = set()
+        self.starting: set[str] = set()
+        self.history: dict[str, deque[Run]] = {r: deque(maxlen=RUN_HISTORY) for r in house.rooms}
+        self.degraded_devices: dict[str, str] = {}
+        self._traces: dict[str, Trace] = {}
+        self._listeners: list[Callable[[], None]] = []
+        self._unsub: CALLBACK_TYPE | None = None
+
+    # Lifecycle and listeners
+
+    @callback
+    def async_start(self) -> None:
+        entities = sorted(self._watched_entities())
+        if entities:
+            self._unsub = async_track_state_change_event(self.hass, entities, self._on_state)
+        self._refresh(fire=False)
+
+    async def async_stop(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None
+        tasks = [*self._room_tasks.values(), *self._background]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+    def _watched_entities(self) -> set[str]:
+        entities: set[str] = set()
+        for device in self.house.devices.values():
+            entities.update(device.entities.values())
+            for output in device.outputs.values():
+                if output.get("select"):
+                    entities.add(output["select"])
+            if device.power.get("busy"):
+                entities.add(device.power["busy"]["entity"])
+            if device.volume:
+                entities.add(device.volume)
+        return {e for e in entities if "." in e}
+
+    @callback
+    def add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        self._listeners.append(listener)
+
+        @callback
+        def remove() -> None:
+            self._listeners.remove(listener)
+
+        return remove
+
+    @callback
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def _on_state(self, event: Event) -> None:
+        self._refresh(fire=True)
+
+    @callback
+    def _refresh(self, *, fire: bool) -> None:
+        for room_id in self.house.rooms:
+            old = self._traces.get(room_id)
+            new = self.trace(room_id)
+            self._traces[room_id] = new
+            if fire and old is not None and (old.on, old.source) != (new.on, new.source):
+                self.hass.bus.async_fire(
+                    EVENT_ROOM_CHANGED,
+                    {
+                        "room": room_id,
+                        "from": old.source if old.on else ROOM_OFF,
+                        "to": new.source if new.on else ROOM_OFF,
+                        "source": new.source,
+                    },
+                )
+        self._notify()
+
+    # Reading devices
+
+    def _vars(self, device: Device, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {**device.entities, "device_id": device.id, **(extra or {})}
+
+    def _render(self, text: str, variables: dict[str, Any]) -> Any:
+        return Template(text, self.hass).async_render(variables, parse_result=False)
+
+    def _render_data(self, value: Any, variables: dict[str, Any]) -> Any:
+        if isinstance(value, str) and "{" in value:
+            return self._render(value, variables)
+        if isinstance(value, dict):
+            return {k: self._render_data(v, variables) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._render_data(v, variables) for v in value]
+        return value
+
+    def device_on(self, device: Device) -> bool:
+        if device.power.get("never_power") or device.power.get("always_on"):
+            return True
+        if device.power.get("state"):
+            return _is_true(self._render(device.power["state"], self._vars(device)))
+        if not device.main:
+            return True
+        state = self.hass.states.get(device.main)
+        return state is not None and state.state not in OFF_STATES
+
+    def device_ready(self, device: Device) -> bool:
+        if not self.device_on(device):
+            return False
+        if device.power.get("ready"):
+            return _is_true(self._render(device.power["ready"], self._vars(device)))
+        return True
+
+    def device_degraded(self, device: Device) -> bool:
+        text = device.power.get("degraded")
+        return bool(text) and _is_true(self._render(text, self._vars(device)))
+
+    def device_busy(self, device: Device) -> bool:
+        busy = device.power.get("busy")
+        if not busy:
+            return False
+        state = self.hass.states.get(busy["entity"])
+        return state is not None and state.state in busy["states"]
+
+    def _source_matches(self, spec: dict[str, Any], current: str | None) -> bool:
+        wanted = spec.get("source")
+        if not wanted or not current:
+            return False
+        if current in spec.get("aliases", ()):
+            return True
+        if spec.get("match") == "contains":
+            return wanted.casefold() in current.casefold()
+        return wanted == current
+
+    def current_input(self, device: Device, output: str | None) -> str | None:
+        """The input port a switch point uses now, from its entity states."""
+        if device.per_output_select:
+            select = device.outputs.get(output or "", {}).get("select")
+            state = self.hass.states.get(select) if select else None
+            if state is None:
+                return None
+            for port, spec in device.inputs.items():
+                if spec.get("option") == state.state:
+                    return port
+            return None
+        if not device.main:
+            return None
+        state = self.hass.states.get(device.main)
+        current = state.attributes.get("source") if state else None
+        for port, spec in device.inputs.items():
+            if self._source_matches(spec, current):
+                return port
+        return None
+
+    def external_users_active(self, device: Device) -> list[str]:
+        return [
+            user["id"]
+            for user in device.external_users
+            if _is_true(self._render(user["active"], self._vars(device)))
+        ]
+
+    def trace(self, room_id: str) -> Trace:
+        room = self.house.rooms[room_id]
+        display = self.house.devices[room.display]
+        if not self.device_on(display):
+            return Trace(on=False)
+        trace = Trace(on=True, devices=[display.id])
+        device, output = display, None
+        for _ in range(len(self.house.devices) + 1):
+            port = self.current_input(device, output)
+            link = device.feeds.get(port or "")
+            if link is None:
+                trace.source = SOURCE_OTHER
+                break
+            if device.per_output_select:
+                trace.outputs[f"{device.id}.{output}"] = port
+            device, output = self.house.devices[link.device], link.port
+            trace.devices.append(device.id)
+            if device.role == ROLE_SOURCE or not device.is_switch_point:
+                trace.source = device.id
+                break
+        else:
+            trace.source = SOURCE_OTHER
+        if room.audio not in trace.devices:
+            trace.devices.append(room.audio)
+        return trace
+
+    def traced(self, room_id: str) -> Trace:
+        return self._traces.get(room_id) or self.trace(room_id)
+
+    def rooms_using(self, device_id: str, exclude: str | None = None) -> list[str]:
+        users = []
+        for room_id in self.house.rooms:
+            if room_id == exclude or room_id in self.stopping:
+                continue
+            trace = self.trace(room_id)
+            if trace.on and device_id in trace.devices:
+                users.append(room_id)
+        return users
+
+    def room_state(self, room_id: str) -> str:
+        if room_id in self.stopping:
+            return ROOM_STOPPING
+        if room_id in self.starting:
+            return ROOM_STARTING
+        if not self.traced(room_id).on:
+            return ROOM_OFF
+        last = self.history[room_id][-1] if self.history[room_id] else None
+        if last and last.kind == "watch" and last.degraded and last.source == self.traced(room_id).source:
+            return ROOM_DEGRADED
+        return ROOM_ON
+
+    # Actions
+
+    async def _call(
+        self,
+        device: Device,
+        spec: dict[str, Any],
+        variables: dict[str, Any] | None = None,
+        *,
+        response: bool = False,
+    ) -> Any:
+        variables = self._vars(device, variables)
+        domain, _, service = spec["action"].partition(".")
+        target = spec.get("target")
+        if isinstance(target, dict):
+            target = self._render_data(target, variables)
+        elif target is not None or domain not in ("rest_command", "script", "notify"):
+            entity = device.entity(target)
+            target = {"entity_id": entity} if entity else None
+        data = self._render_data(dict(spec.get("data") or {}), variables)
+        return await self.hass.services.async_call(
+            domain,
+            service,
+            data,
+            target=target,
+            blocking=True,
+            return_response=response,
+        )
+
+    async def _wait(self, check: Callable[[], bool], timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                if check():
+                    return True
+            except Exception as err:  # noqa: BLE001 - a template that can't render yet
+                _LOGGER.debug("Wait check failed: %r", err)
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(poll_interval())
+
+    async def _step(
+        self, run: Run, device: str, what: str, work: Awaitable[Any]
+    ) -> bool:
+        try:
+            await work
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - logged, the run carries on
+            run.step(device, what, "failed", str(err))
+            return False
+        return True
+
+    # Power
+
+    def _default_power(self, device: Device, on: bool) -> list[dict[str, Any]]:
+        main = device.main
+        if not main:
+            return []
+        domain = main.split(".")[0]
+        return [{"action": f"{domain}.turn_{'on' if on else 'off'}", "target": "main"}]
+
+    async def _power_on(self, device: Device, run: Run) -> None:
+        if device.never_power:
+            run.step(device.id, "power on", "manual" if not device.power.get("never_power") else "skipped")
+            return
+        async with self._locks[device.id]:
+            if self.device_busy(device):
+                run.step(device.id, "power on", "waiting", "busy")
+                await self._wait(
+                    lambda: not self.device_busy(device), device.power["busy"]["timeout"]
+                )
+            was_on = self.device_on(device)
+            if not was_on:
+                for spec in device.power.get("on") or self._default_power(device, True):
+                    await self._step(run, device.id, "power on", self._call(device, spec))
+                for spec in device.power.get("on_extra", []):
+                    await self._step(run, device.id, "power on extra", self._call(device, spec))
+                run.step(device.id, "power on", "sent")
+            if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
+                run.step(device.id, "ready", "timeout", f"{device.power['warmup']:.0f} s")
+            elif not was_on and device.power.get("settle"):
+                await asyncio.sleep(device.power["settle"])
+            if self.device_degraded(device):
+                run.step(device.id, "ready", "degraded")
+                self.degraded_devices[device.id] = "degraded after power on"
+            else:
+                self.degraded_devices.pop(device.id, None)
+
+    async def _power_off(self, device: Device, run: Run) -> None:
+        async with self._locks[device.id]:
+            if self.device_busy(device):
+                run.step(device.id, "power off", "waiting", "busy")
+                if not await self._wait(
+                    lambda: not self.device_busy(device), device.power["busy"]["timeout"]
+                ):
+                    run.step(device.id, "power off", "timeout", "still busy")
+                    self.degraded_devices[device.id] = "never left its busy state"
+                    return
+            if not self.device_on(device):
+                return
+            for spec in device.power.get("off") or self._default_power(device, False):
+                if await self._step(run, device.id, "power off", self._call(device, spec)):
+                    run.step(device.id, "power off", "sent")
+
+    # Inputs
+
+    async def _readback(self, device: Device, port: str) -> bool | None:
+        """True/False when the input can be read, None when it can't."""
+        spec = device.inputs[port]
+        rb = device.input_readback
+        if rb and spec.get("readback"):
+            try:
+                response = await self._call(
+                    device, {"action": rb["action"], "data": rb.get("data") or {}}, response=True
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Read-back of %s failed: %s", device.id, err)
+                return None
+            value = self._render(rb["value"], self._vars(device, {"response": response}))
+            return str(value).strip() == spec["readback"]
+        if device.main and spec.get("source"):
+            state = self.hass.states.get(device.main)
+            return self._source_matches(spec, state.attributes.get("source") if state else None)
+        return None
+
+    def _source_name(self, device: Device, spec: dict[str, Any]) -> str:
+        wanted = spec["source"]
+        if spec.get("match") != "contains":
+            return wanted
+        state = self.hass.states.get(device.main or "")
+        for item in (state.attributes.get("source_list") if state else None) or []:
+            if wanted.casefold() in str(item).casefold():
+                return str(item)
+        return wanted
+
+    async def _set_input(self, device: Device, hop: Hop, run: Run) -> None:
+        spec = device.inputs[hop.input]
+        policy = device.input_policy
+        async with self._locks[device.id]:
+            if device.per_output_select:
+                select = device.outputs[hop.output]["select"]
+                state = self.hass.states.get(select)
+                if state is not None and state.state == spec["option"] and policy["only_if_different"]:
+                    run.step(device.id, f"{hop.output} → {hop.input}", "already")
+                    return
+                await self._step(
+                    run,
+                    device.id,
+                    f"{hop.output} → {hop.input}",
+                    self.hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"option": spec["option"]},
+                        target={"entity_id": select},
+                        blocking=True,
+                    ),
+                )
+                ok = await self._wait(
+                    lambda: (s := self.hass.states.get(select)) is not None
+                    and s.state == spec["option"],
+                    policy["timeout"],
+                )
+                run.step(device.id, f"{hop.output} → {hop.input}", "ok" if ok else "timeout")
+                return
+            for attempt in range(policy["retries"]):
+                current = await self._readback(device, hop.input)
+                if current and (attempt or policy["only_if_different"]):
+                    run.step(device.id, f"input {hop.input}", "ok" if attempt else "already")
+                    return
+                await self._step(
+                    run,
+                    device.id,
+                    f"input {hop.input}",
+                    self.hass.services.async_call(
+                        "media_player",
+                        "select_source",
+                        {"source": self._source_name(device, spec)},
+                        target={"entity_id": device.main},
+                        blocking=True,
+                    ),
+                )
+                if current is None and not device.input_readback:
+                    break
+                await asyncio.sleep(policy["retry_delay"])
+            final = await self._readback(device, hop.input)
+            if final is None:
+                run.step(device.id, f"input {hop.input}", "sent", "no read-back")
+            else:
+                run.step(device.id, f"input {hop.input}", "ok" if final else "failed")
+
+    async def _extras(self, device: Device, port: str, run: Run) -> None:
+        for name, extra in device.extras.items():
+            value = extra["by_input"].get(port)
+            if value is None:
+                continue
+            if extra["delay_before"]:
+                await asyncio.sleep(extra["delay_before"])
+            attribute = extra.get("attribute", extra["field"])
+            state = self.hass.states.get(device.main or "")
+            if extra["only_if_different"] and state and state.attributes.get(attribute) == value:
+                run.step(device.id, name, "already")
+                continue
+            if await self._step(
+                run,
+                device.id,
+                name,
+                self._call(device, {"action": extra["action"], "data": {extra["field"]: value}}),
+            ):
+                run.step(device.id, name, "sent", value)
+
+    # Watch
+
+    def plan(self, room_id: str, source: str) -> Plan:
+        if room_id not in self.house.rooms:
+            raise HomeAssistantError(f"Unknown room {room_id!r}")
+        plan = make_plan(self.house, room_id, source)
+        for hop in plan.routes:
+            device = self.house.devices[hop.device]
+            if not device.per_output_select:
+                continue
+            for other in self.house.rooms:
+                if other == room_id or other in self.stopping:
+                    continue
+                used = self.trace(other).outputs.get(f"{hop.device}.{hop.output}")
+                if used and used != hop.input:
+                    plan.errors.append(
+                        f"{hop.device}.{hop.output} is in use by {other} on {used}"
+                    )
+        return plan
+
+    async def async_watch(self, room_id: str, source: str, *, mute: bool = False) -> Run:
+        plan = self.plan(room_id, source)
+        if plan.errors:
+            raise HomeAssistantError("; ".join(plan.errors))
+        return await self._run_room(room_id, self._watch(plan, mute))
+
+    async def _run_room(self, room_id: str, work: Awaitable[Run]) -> Run:
+        """One run per room: a new one cancels the old (mode: restart)."""
+        old = self._room_tasks.get(room_id)
+        if old is not None and not old.done():
+            old.cancel()
+            try:
+                await old
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        task = asyncio.ensure_future(work)
+        self._room_tasks[room_id] = task
+        try:
+            return await task
+        finally:
+            if self._room_tasks.get(room_id) is task:
+                del self._room_tasks[room_id]
+            self.starting.discard(room_id)
+            self.stopping.discard(room_id)
+            self._refresh(fire=True)
+
+    async def _watch(self, plan: Plan, mute: bool) -> Run:
+        room = self.house.rooms[plan.room]
+        run = Run(plan.room, "watch", plan.source)
+        self.history[plan.room].append(run)
+        self.stopping.discard(plan.room)
+        self.starting.add(plan.room)
+        self._notify()
+        before = self.trace(plan.room)
+        devices = {d: self.house.devices[d] for d in plan.devices}
+
+        # 1. Take the room from external users (music, turntable).
+        for device in devices.values():
+            for user in device.external_users:
+                if _is_true(self._render(user["active"], self._vars(device))):
+                    for spec in user["on_take"]:
+                        await self._step(run, device.id, f"take from {user['id']}", self._call(device, spec))
+                    run.step(device.id, f"take from {user['id']}", "sent")
+
+        # 2-4. Power, route and extras, each device as soon as it may.
+        on_evt = {d: asyncio.Event() for d in devices}
+        routed_evt = {d: asyncio.Event() for d in devices}
+        waits: dict[str, list[asyncio.Event]] = {d: [] for d in devices}
+        for hop in plan.routes:
+            spec = devices[hop.device].inputs[hop.input]
+            if spec.get("cec_order") == "sink_input_first":
+                upstream = devices[hop.device].feeds[hop.input].device
+                waits[upstream].append(routed_evt[hop.device])
+        display = room.display
+        for device in devices.values():
+            if device.power.get("wake") == "last" and device.id != display:
+                waits[device.id].append(routed_evt[display])
+
+        async def bring_up(device: Device) -> None:
+            try:
+                for event in waits[device.id]:
+                    await event.wait()
+                if device.power.get("wake") == "last" and device.power.get("wake_delay"):
+                    await asyncio.sleep(device.power["wake_delay"])
+                await self._power_on(device, run)
+                on_evt[device.id].set()
+                for hop in plan.routes:
+                    if hop.device == device.id:
+                        await self._set_input(device, hop, run)
+                        await self._extras(device, hop.input, run)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001
+                run.step(device.id, "bring up", "failed", str(err))
+            finally:
+                on_evt[device.id].set()
+                routed_evt[device.id].set()
+
+        await asyncio.gather(*(bring_up(d) for d in devices.values()))
+
+        # 5. Release what this room no longer uses.
+        dropped = [d for d in before.devices if before.on and d not in devices]
+        if dropped:
+            await self._release(dropped, plan.room, run)
+
+        if mute:
+            await self._mute(room.audio, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        _LOGGER.info(
+            "Watch %s on %s: %s",
+            self.house.source_name(plan.source),
+            room.name,
+            "degraded: " + ", ".join(run.degraded) if run.degraded else "ok",
+        )
+        return run
+
+    async def _mute(self, device_id: str, run: Run) -> None:
+        device = self.house.devices[device_id]
+        entity = device.volume or device.main
+        for _ in range(4):
+            state = self.hass.states.get(entity or "")
+            if state is not None and state.attributes.get("is_volume_muted") is True:
+                run.step(device_id, "mute", "ok")
+                return
+            await self._step(
+                run,
+                device_id,
+                "mute",
+                self.hass.services.async_call(
+                    "media_player",
+                    "volume_mute",
+                    {"is_volume_muted": True},
+                    target={"entity_id": entity},
+                    blocking=True,
+                ),
+            )
+            await asyncio.sleep(MUTE_RETRY_SEC)
+        run.step(device_id, "mute", "timeout")
+
+    # Off and release
+
+    async def async_room_off(self, room_id: str) -> Run:
+        if room_id not in self.house.rooms:
+            raise HomeAssistantError(f"Unknown room {room_id!r}")
+        return await self._run_room(room_id, self._off(room_id))
+
+    async def _off(self, room_id: str) -> Run:
+        room = self.house.rooms[room_id]
+        run = Run(room_id, "off", None)
+        self.history[room_id].append(run)
+        trace = self.trace(room_id)
+        self.starting.discard(room_id)
+        self.stopping.add(room_id)
+        self._notify()
+        devices = list(dict.fromkeys([room.display, *trace.devices, room.audio]))
+        await self._release(devices, room_id, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        return run
+
+    async def _release(self, device_ids: list[str], room_id: str | None, run: Run) -> None:
+        ordered = sorted(
+            (self.house.devices[d] for d in device_ids),
+            key=lambda d: RELEASE_ORDER.get(d.role, 9),
+        )
+        for device in ordered:
+            users = self.rooms_using(device.id, exclude=room_id)
+            if users:
+                run.step(device.id, "release", "kept", f"used by {', '.join(users)}")
+                continue
+            external = self.external_users_active(device)
+            if external:
+                run.step(device.id, "release", "kept", f"used by {', '.join(external)}")
+                continue
+            if device.power.get("unroute_on_release"):
+                await self._unroute(device, run)
+            if device.never_power or device.power.get("always_on"):
+                run.step(device.id, "release", "left on")
+                continue
+            if not self.device_on(device):
+                continue
+            if device.power.get("busy"):
+                # A slow off (waiting out "starting") must not hold up the room.
+                task = asyncio.ensure_future(self._power_off(device, run))
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
+                run.step(device.id, "release", "off in background")
+            else:
+                await self._power_off(device, run)
+
+    async def _unroute(self, source: Device, run: Run) -> None:
+        """Point every matrix output still on this source somewhere else."""
+        for switch in self.house.devices.values():
+            if not switch.per_output_select:
+                continue
+            for output, spec in switch.outputs.items():
+                port = self.current_input(switch, output)
+                link = switch.feeds.get(port or "")
+                if link is None or link.device != source.id:
+                    continue
+                park = spec.get("park") or self._fallback_park(switch, output, source.id)
+                if park is None:
+                    run.step(switch.id, f"unroute {output}", "skipped", "no park input")
+                    continue
+                await self._set_input(switch, Hop(switch.id, park, output), run)
+
+    def _fallback_park(self, switch: Device, output: str, away_from: str) -> str | None:
+        """The default source of the room this output feeds, if it enters here."""
+        for room in self.house.rooms.values():
+            if room.default_source in (None, away_from):
+                continue
+            plan = make_plan(self.house, room.id, room.default_source)
+            for hop in plan.routes:
+                if hop.device == switch.id and hop.output == output:
+                    return hop.input
+        return None
+
+    async def async_release(self, device_id: str) -> Run:
+        if device_id not in self.house.devices:
+            raise HomeAssistantError(f"Unknown device {device_id!r}")
+        run = Run("house", "release", None)
+        await self._release([device_id], None, run)
+        run.finished = True
+        return run

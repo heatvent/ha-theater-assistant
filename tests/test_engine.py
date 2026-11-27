@@ -1,0 +1,287 @@
+"""Watch, room off and release, against a fake house."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.theater_assistant import engine as engine_module
+from custom_components.theater_assistant.const import DOMAIN, EVENT_ROOM_CHANGED
+from custom_components.theater_assistant.engine import Engine
+
+from .world import (
+    BD,
+    BD_STATUS,
+    LR_CUBE,
+    LR_MUSIC,
+    LR_RX,
+    MATRIX,
+    OUT,
+    TH_CUBE,
+    TV,
+    World,
+    house_config,
+)
+
+
+def entry_for(config: dict) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        title="Theater Assistant",
+        options={"activities": config.get("activities", [])},
+        subentries_data=[
+            *(
+                {"data": d, "subentry_type": "device", "title": d["name"], "unique_id": f"device_{d['id']}"}
+                for d in config["devices"]
+            ),
+            *(
+                {"data": r, "subentry_type": "room", "title": r["name"], "unique_id": f"room_{r['id']}"}
+                for r in config["rooms"]
+            ),
+        ],
+    )
+
+
+@pytest.fixture
+async def world(hass: HomeAssistant, monkeypatch):
+    monkeypatch.setattr(engine_module, "POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(engine_module, "MUTE_RETRY_SEC", 0.01)
+    w = World(hass)
+    w.setup()
+    entry = entry_for(house_config())
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    w.register_services()
+    w.entry = entry
+    yield w
+    await settle(hass)  # let the fake TVs' delayed state changes finish
+
+
+async def settle(hass: HomeAssistant) -> None:
+    await asyncio.sleep(0.25)
+    await hass.async_block_till_done()
+
+
+def engine(world: World) -> Engine:
+    return world.entry.runtime_data
+
+
+async def test_example_house_loads_with_entities(hass: HomeAssistant, world: World) -> None:
+    assert engine(world).house.warnings == []
+    for entity_id in (
+        "media_player.ta_living_room",
+        "sensor.ta_living_room_av_status",
+        "select.ta_living_room_activity",
+        "media_player.ta_theater",
+        "media_player.ta_bar",
+        "sensor.theater_assistant_devices",
+    ):
+        assert hass.states.get(entity_id) is not None, entity_id
+    assert hass.states.get("media_player.ta_living_room").state == "off"
+    assert hass.states.get("select.ta_living_room_activity").state == "Off"
+
+
+async def test_plan_is_a_dry_run(hass: HomeAssistant, world: World) -> None:
+    plan = await hass.services.async_call(
+        DOMAIN, "plan", {"room": "Living Room", "source": "Blu-ray"}, blocking=True, return_response=True
+    )
+    assert plan["devices"] == ["lr_tv", "lr_receiver", "matrix", "blu_ray"]
+    assert [(r["device"], r["output"], r["input"]) for r in plan["routes"]] == [
+        ("lr_tv", None, "hdmi_3"),
+        ("lr_receiver", "out", "fire_tv"),
+        ("matrix", "out_4", "in_4"),
+    ]
+    assert plan["errors"] == []
+    assert world.calls == []
+
+
+async def test_watch_from_off(hass: HomeAssistant, world: World) -> None:
+    world.set(OUT[4], "Sony 4K Blu-ray")
+    await hass.services.async_call(
+        DOMAIN, "watch", {"room": "living_room", "source": "lr_fire_tv"}, blocking=True
+    )
+    tv = TV["living_room"]
+    # Matrix on before its output is set; TV on and on HDMI 3 before the receiver powers.
+    matrix_on, route, tv_input, rx_on = world.order(
+        ("switch.turn_on", MATRIX),
+        ("select.select_option", OUT[4]),
+        ("media_player.select_source", tv),
+        ("media_player.turn_on", LR_RX),
+    )
+    assert matrix_on < route
+    assert tv_input < rx_on
+    assert world.sent("media_player.select_source", tv) == [{"source": "HDMI 3/ARC"}]
+    assert world.sent("media_player.select_source", LR_RX) == [{"source": "FIRE TV"}]
+    assert world.sent("media_player.select_sound_mode", LR_RX) == [
+        {"sound_mode": "Auto Format Decoding for Movie"}
+    ]
+    assert world.sent("remote.send_command", "remote.living_room_fire_tv") == [{"command": "WAKEUP"}]
+    assert world.state(OUT[4]) == "Living Room Fire TV Cube"
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ta_living_room_av_status").state == "on"
+    assert hass.states.get("media_player.ta_living_room").attributes["source"] == "Living Room Fire TV"
+
+
+async def test_watch_again_sends_nothing_new(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set(LR_RX, "on", sound_mode="Auto Format Decoding for Movie")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.turn_on") == []
+    assert world.sent("media_player.select_source") == []  # only if different
+    assert world.sent("select.select_option") == []
+    assert world.sent("media_player.select_sound_mode") == []
+
+
+async def test_watch_takes_the_receiver_from_music(hass: HomeAssistant, world: World) -> None:
+    world.set(LR_MUSIC, "playing")
+    world.set(LR_RX, "on", source="FIRE TV")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.turn_off", LR_MUSIC) == [{}]
+    # The songpal source said FIRE TV, but the API read-back did not: it was selected.
+    assert world.sent("media_player.select_source", LR_RX) == [{"source": "FIRE TV"}]
+
+
+async def test_switching_keeps_a_fire_tv_another_room_watches(
+    hass: HomeAssistant, world: World
+) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("living_room", "Theater Fire TV Cube")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.turn_off", TH_CUBE) == []
+    assert world.state(TH_CUBE) == "idle"
+
+
+async def test_switching_turns_off_the_old_fire_tv(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Theater Fire TV Cube")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.turn_off", TH_CUBE) == [{}]
+
+
+async def test_room_off_releases_what_nobody_uses(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await engine(world).async_room_off("living_room")
+    await settle(hass)
+    for entity_id in (TV["living_room"], LR_RX, LR_CUBE, MATRIX):
+        assert world.state(entity_id) == "off", entity_id
+    # Display first, the matrix last.
+    tv_off, matrix_off = world.order(("media_player.turn_off", TV["living_room"]), ("switch.turn_off", MATRIX))
+    assert tv_off < matrix_off
+
+
+async def test_room_off_keeps_shared_and_music(hass: HomeAssistant, world: World) -> None:
+    world.watching("bar", "Living Room Fire TV Cube")
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set(LR_MUSIC, "playing")
+    await engine(world).async_room_off("living_room")
+    await settle(hass)
+    assert world.state(TV["living_room"]) == "off"
+    assert world.state(LR_RX) == "on"  # music still has it
+    assert world.state(LR_CUBE) == "idle"  # the Bar watches it
+    assert world.state(MATRIX) == "on"  # the Bar's path goes through it
+
+
+async def test_matrix_turns_off_when_no_path_uses_it(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", None, rx_input="XBOX")
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await engine(world).async_room_off("living_room")
+    await settle(hass)
+    assert world.state(TV["theater"]) == "on"
+    assert world.state(MATRIX) == "off"  # the Theater on Xbox doesn't use it
+
+
+async def test_rooms_turning_off_together_do_not_keep_each_other(
+    hass: HomeAssistant, world: World
+) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("bar", "Theater Fire TV Cube")
+    await hass.services.async_call(DOMAIN, "all_off", {}, blocking=True)
+    await settle(hass)
+    assert world.state(TH_CUBE) == "off"
+    assert world.state(MATRIX) == "off"
+
+
+async def test_blu_ray_wakes_last(hass: HomeAssistant, world: World) -> None:
+    await engine(world).async_watch("living_room", "blu_ray")
+    tv_input, bd_on = world.order(
+        ("media_player.select_source", TV["living_room"]), ("media_player.turn_on", BD)
+    )
+    assert tv_input < bd_on
+    assert len(world.sent("media_player.turn_on", BD)) == 1
+    assert engine(world).room_state("living_room") == "on"
+
+
+async def test_half_on_blu_ray_is_degraded_not_retried(hass: HomeAssistant, world: World) -> None:
+    world.bd_wake_result = "half_on"
+    run = await engine(world).async_watch("living_room", "blu_ray")
+    assert len(world.sent("media_player.turn_on", BD)) == 1
+    assert run.degraded
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ta_living_room_av_status").state == "degraded"
+
+
+async def test_blu_ray_release_unroutes_and_waits_out_starting(
+    hass: HomeAssistant, world: World
+) -> None:
+    world.watching("living_room", "Sony 4K Blu-ray")
+    world.set(BD, "on", remote_control=False)
+    world.set(BD_STATUS, "starting")
+    await engine(world).async_room_off("living_room")
+    # Un-routed to the park input right away; the off waits for "starting" to end.
+    assert world.state(OUT[4]) == "Living Room Fire TV Cube"
+    assert world.sent("media_player.turn_off", BD) == []
+    world.set(BD_STATUS, "on")
+    world.set(BD, "idle", remote_control=True)
+    for _ in range(50):
+        if world.sent("media_player.turn_off", BD):
+            break
+        await asyncio.sleep(0.02)
+    assert world.sent("media_player.turn_off", BD) == [{}]
+
+
+async def test_state_follows_outside_changes(hass: HomeAssistant, world: World) -> None:
+    events = []
+    hass.bus.async_listen(EVENT_ROOM_CHANGED, lambda e: events.append(e.data))
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.ta_living_room").attributes["source"] == "Living Room Fire TV"
+    # Someone picks the Theater Fire TV with the matrix's own remote.
+    world.set(OUT[4], "Theater Fire TV Cube")
+    await hass.async_block_till_done()
+    assert hass.states.get("select.ta_living_room_activity").state == "Theater Fire TV"
+    # And then a TV input that leads nowhere known.
+    world.set(TV["living_room"], "on", source="HDMI 1")
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.ta_living_room").attributes["source"] == "Other"
+    assert events[-1]["to"] == "other"
+
+
+async def test_activity_mutes_the_bar(hass: HomeAssistant, world: World) -> None:
+    await hass.services.async_call(DOMAIN, "activity", {"activity": "theater_bar_fire_tv"}, blocking=True)
+    assert world.state(OUT[3]) == "Theater Fire TV Cube"
+    assert world.state(OUT[1]) == "Theater Fire TV Cube"
+    assert world.sent("media_player.volume_mute", TV["bar"]) == [{"is_volume_muted": True}]
+    assert world.sent("media_player.volume_mute", TV["theater"]) == []
+
+
+async def test_xbox_power_is_manual(hass: HomeAssistant, world: World) -> None:
+    run = await engine(world).async_watch("theater", "xbox")
+    assert any(s["device"] == "xbox" and s["result"] == "manual" for s in run.steps)
+    assert world.state(MATRIX) == "off"  # the Xbox doesn't go through the matrix
+    assert world.sent("media_player.select_source", "media_player.theater_receiver") == [
+        {"source": "XBOX"}
+    ]
+
+
+async def test_tv_showing_the_receiver_name_still_traces(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set(TV["living_room"], "on", source="STR-AZ1000ES")
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.ta_living_room").attributes["source"] == "Living Room Fire TV"
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.select_source", TV["living_room"]) == []
