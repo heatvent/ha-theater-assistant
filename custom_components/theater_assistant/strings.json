@@ -35,14 +35,7 @@
         },
         "reconfigure": {
           "title": "Device settings",
-          "menu_options": {
-            "basics": "Room & name",
-            "connections": "Connections"
-          }
-        },
-        "basics": {
-          "title": "Room & name",
-          "description": "Room: {area}\n\n{room}{error}",
+          "description": "{room}{hint}{error}",
           "data": {
             "name": "Name",
             "role": "What it is",
@@ -50,14 +43,20 @@
           },
           "data_description": {
             "area": "Leave empty to use the device's own Home Assistant area."
-          }
-        },
-        "connections": {
-          "title": "Connections",
-          "description": "For each input, pick the device whose output is plugged into it.\n\n{hint}{feeds}{error}",
-          "data": {
-            "new_input": "Another input (as the device names it)",
-            "new_input_from": "Fed by"
+          },
+          "sections": {
+            "inputs": {
+              "name": "Inputs",
+              "description": "For each input, the device whose output is plugged into it.",
+              "data": {
+                "add_input": "Add an input (as the device names it)",
+                "add_input_from": "Fed by"
+              }
+            },
+            "outputs": {
+              "name": "Outputs",
+              "description": "For each output, the device input it is plugged into."
+            }
           }
         }
       },

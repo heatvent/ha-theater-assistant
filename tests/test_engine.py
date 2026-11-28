@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+import voluptuous as vol
 
 from pathlib import Path
 
@@ -502,14 +503,39 @@ async def test_old_room_and_house_devices_are_removed(hass: HomeAssistant, world
 # Settings screens
 
 
-async def _reconfigure(hass: HomeAssistant, entry, device_id: str, step: str):
+async def _settings(hass: HomeAssistant, entry, device_id: str):
     sub = next(s for s in entry.subentries.values() if s.data["id"] == device_id)
     result = await hass.config_entries.subentries.async_init(
         (entry.entry_id, "device"), context={"source": "reconfigure", "subentry_id": sub.subentry_id}
     )
-    assert result["type"] == "menu"
-    assert result["menu_options"] == ["basics", "connections"]
-    return await hass.config_entries.subentries.async_configure(result["flow_id"], {"next_step_id": step})
+    assert result["type"] == "form" and result["step_id"] == "reconfigure"
+    return result
+
+
+def _section(result, name: str) -> dict:
+    for key, value in result["data_schema"].schema.items():
+        if str(key) == name:
+            return {str(k): k for k in value.schema.schema}
+    return {}
+
+
+def _answers(result, **changes) -> dict:
+    """Every field at its current value, with some changed."""
+    answers: dict = {}
+    for key, value in result["data_schema"].schema.items():
+        if hasattr(value, "schema"):
+            answers[str(key)] = {
+                str(k): k.default() for k in value.schema.schema if k.default is not vol.UNDEFINED
+            }
+        elif key.default is not vol.UNDEFINED:
+            answers[str(key)] = key.default()
+    for path, value in changes.items():
+        part, _, field = path.partition("__")
+        if field:
+            answers.setdefault(part, {})[field.replace("_", " ")] = value
+        else:
+            answers[part] = value
+    return answers
 
 
 async def test_add_device_picks_its_entity(hass: HomeAssistant, world: World) -> None:
@@ -534,46 +560,54 @@ async def test_add_device_picks_its_entity(hass: HomeAssistant, world: World) ->
     assert sub.data["ha_device"] == device.id
 
 
-async def test_rename_in_room_and_name(hass: HomeAssistant, world: World) -> None:
-    result = await _reconfigure(hass, world.entry, "lr_tv", "basics")
-    assert result["type"] == "form"
+async def test_settings_page_renames(hass: HomeAssistant, world: World) -> None:
+    result = await _settings(hass, world.entry, "lr_tv")
     assert "Living Room Fire TV" in result["description_placeholders"]["room"]
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"name": "Family Room TV", "role": "display"}
-    )
+    assert _section(result, "outputs") == {}  # a TV is an endpoint
+    answers = _answers(result)
+    answers["name"] = "Family Room TV"
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
     assert result["type"] == "abort"
     sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "lr_tv")
     assert sub.data["name"] == "Family Room TV"
+    assert sub.data["inputs"]["hdmi_3"]["from"] == "lr_receiver"
 
 
-async def test_connections_show_each_input_once(hass: HomeAssistant, world: World) -> None:
+async def test_inputs_show_each_input_once(hass: HomeAssistant, world: World) -> None:
     world.set(TV["living_room"], "on", source_list=["HDMI 1", "HDMI 2", "HDMI 3/ARC", "HDMI 4"])
-    result = await _reconfigure(hass, world.entry, "lr_tv", "connections")
-    assert result["type"] == "form"
-    fields = {str(k): k for k in result["data_schema"].schema}
+    result = await _settings(hass, world.entry, "lr_tv")
+    fields = _section(result, "inputs")
     assert "HDMI 3/ARC" in fields and "HDMI 3" not in fields
     assert fields["HDMI 3/ARC"].default() == "lr_receiver"
     assert fields["HDMI 1"].default() == "__none__"
 
 
-async def test_connections_refuse_a_cable_in_two_places(hass: HomeAssistant, world: World) -> None:
+async def test_a_cable_in_two_places_is_refused(hass: HomeAssistant, world: World) -> None:
     world.set(LR_RX, "on", source_list=["FIRE TV", "XBOX"])
-    result = await _reconfigure(hass, world.entry, "lr_receiver", "connections")
-    # The Xbox already feeds the Theater receiver.
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"FIRE TV": "matrix.out_4", "XBOX": "xbox"}
-    )
-    assert result["type"] == "form"
+    result = await _settings(hass, world.entry, "lr_receiver")
+    answers = _answers(result)
+    answers["inputs"]["XBOX"] = "xbox"  # already plugged into the Theater receiver
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
     assert result["errors"] == {"base": "invalid"}
     assert "feeds both" in result["description_placeholders"]["error"]
 
 
-async def test_connections_save_a_new_cable(hass: HomeAssistant, world: World) -> None:
+async def test_output_can_be_plugged_in_from_the_matrix(hass: HomeAssistant, world: World) -> None:
+    """Setting the matrix's out 1 to the Bar TV's HDMI 1 writes the cable on the TV."""
     world.set(TV["bar"], "on", source_list=["HDMI 1", "HDMI 2", "HDMI 3", "HDMI 4"])
-    result = await _reconfigure(hass, world.entry, "bar_tv", "connections")
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"HDMI 3": "matrix.out_1", "HDMI 1": "__none__", "HDMI 2": "__none__", "HDMI 4": "__none__"}
-    )
+    result = await _settings(hass, world.entry, "matrix")
+    outputs = _section(result, "outputs")
+    assert outputs["out_1"].default() == "bar_tv|HDMI 3"
+    answers = _answers(result)
+    answers["outputs"]["out_1"] = "bar_tv|HDMI 1"
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
     assert result["type"] == "abort"
-    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "bar_tv")
-    assert sub.data["inputs"]["hdmi_3"]["from"] == "matrix.out_1"
+    bar = next(s for s in world.entry.subentries.values() if s.data["id"] == "bar_tv")
+    feeds = {spec.get("source"): spec.get("from") for spec in bar.data["inputs"].values()}
+    assert feeds.get("HDMI 1") == "matrix.out_1"
+    assert feeds.get("HDMI 3") is None
+
+
+
+
+

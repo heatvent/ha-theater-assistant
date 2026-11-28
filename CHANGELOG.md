@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.5 - 2026-11-27
+
+- **Device settings are one page:** name, what it is and room (area), then two sections.
+  - **Inputs:** one dropdown per input, named as the device names it (its source list, or a matrix's options), listing every other device's outputs.
+  - **Outputs:** one dropdown per output, listing every other device's inputs, e.g. set the matrix's out 1 to "Bar TV › HDMI 3".
+  - A cable can be set from either end; the other device is updated too.
+  - A TV is an endpoint: inputs only.
+- A device that lists its inputs only while on (Sony TVs) shows a hint and an "Add an input" field.
+
 ## 1.1.4 - 2026-11-27
 
 - **The integration page is just the list of devices.**
