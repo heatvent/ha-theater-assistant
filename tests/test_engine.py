@@ -408,7 +408,7 @@ async def test_v10_entry_is_migrated(hass: HomeAssistant, monkeypatch) -> None:
     await hass.async_block_till_done()
     assert entry.version == 2
     types = {s.subentry_type for s in entry.subentries.values()}
-    assert types == {"device"}
+    assert types == {"device", "activity"}  # rooms gone; the activity is its own entry
     lr_tv = next(s for s in entry.subentries.values() if s.data["id"] == "lr_tv")
     assert lr_tv.data["room"]["id"] == "living_room"
     assert lr_tv.data["room"]["sources"] == ["lr_fire_tv", "theater_fire_tv", "blu_ray"]
@@ -686,3 +686,110 @@ async def test_renaming_an_input_shows_in_the_dropdowns(hass: HomeAssistant, wor
                   next(k for k in next(v for k, v in result["data_schema"].schema.items() if str(k) == "outputs").schema.schema if str(k) == "out_4")
               ].config["options"]]
     assert "Living Room Receiver › From matrix (FIRE TV)" in labels
+
+
+# Panel data
+
+
+async def test_panel_state_and_plan(hass: HomeAssistant, world: World, hass_ws_client) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "theater_assistant/state"})
+    msg = await client.receive_json()
+    assert msg["success"]
+    rooms = {r["id"]: r for r in msg["result"]["rooms"]}
+    assert rooms["living_room"]["state"] == "on"
+    assert rooms["living_room"]["source_name"] == "Living Room Fire TV"
+    assert [d["id"] for d in rooms["living_room"]["path"]] == ["lr_tv", "lr_receiver", "matrix", "lr_fire_tv"]
+    edges = msg["result"]["edges"]
+    assert {"from": "matrix", "to": "lr_receiver", "active": True}.items() <= next(
+        e for e in edges if e["from"] == "matrix" and e["to"] == "lr_receiver"
+    ).items()
+    await client.send_json({"id": 2, "type": "theater_assistant/plan", "room": "living_room", "source": "blu_ray"})
+    msg = await client.receive_json()
+    assert msg["success"]
+    actions = {(s["device"], s["action"]) for s in msg["result"]["steps"]}
+    assert ("Blu-ray", "turn on") in actions
+    assert ("HDMI Matrix", "switch to Sony 4K Blu-ray (out 4)") in actions
+    assert ("Living Room Fire TV", "turn off") in actions
+    assert world.calls == []  # a dry run
+
+
+# 1.2 setup improvements
+
+
+async def test_export_round_trips(hass: HomeAssistant, world: World) -> None:
+    result = await hass.services.async_call(DOMAIN, "export_config", {}, blocking=True, return_response=True)
+    import yaml as _yaml
+
+    from custom_components.theater_assistant.model import parse_config as _parse
+
+    data = _yaml.safe_load(result["yaml"])
+    assert {d["id"] for d in data["devices"]} >= {"lr_tv", "matrix", "plex_pc"}
+    assert data["activities"][0]["id"] == "theater_bar_fire_tv"
+    assert set(_parse(data).rooms) == {"living_room", "theater", "bar"}
+
+
+async def test_used_by_music_on_a_receiver(hass: HomeAssistant, world: World) -> None:
+    result = await _settings(hass, world.entry, "theater_receiver")
+    assert "music" in [str(k) for k in result["data_schema"].schema]
+    answers = _answers(result)
+    answers["music"] = {"speakers": "media_player.theater_speakers"}
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
+    assert result["type"] == "abort"
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "theater_receiver")
+    music = [u for u in sub.data["external_users"] if "theater_speakers" in str(u["on_take"])]
+    assert len(music) == 1  # replaced, not duplicated
+    assert any(u["id"] == "turntable" for u in sub.data["external_users"])  # kept
+
+
+async def test_power_by_sofabaton(hass: HomeAssistant, world: World) -> None:
+    result = await _settings(hass, world.entry, "xbox")
+    answers = _answers(result)
+    answers["power"] = {
+        "control": "sofabaton", "hub": "remote.theater_x1s_hub_remote",
+        "hub_device": "Xbox", "hub_command": "PowerToggle", "monitor": "binary_sensor.xbox_console",
+    }
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
+    assert result["type"] == "abort"
+    power = next(s for s in world.entry.subentries.values() if s.data["id"] == "xbox").data["power"]
+    assert power["controller"] == "sofabaton"
+    assert power["on"][0]["data"] == {"device": "Xbox", "command": "PowerToggle"}
+    assert "binary_sensor.xbox_console" in power["state"]
+
+
+async def test_add_a_multi_room_activity(hass: HomeAssistant, world: World) -> None:
+    result = await hass.config_entries.subentries.async_init(
+        (world.entry.entry_id, "activity"), context={"source": "user"}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {"name": "LR + Bar Fire TV", "source": "lr_fire_tv", "rooms": ["living_room", "bar"], "muted": ["bar"]},
+    )
+    assert result["type"] == "create_entry"
+    sub = next(s for s in world.entry.subentries.values() if s.subentry_type == "activity" and s.data["id"] == "lr_bar_fire_tv")
+    assert sub.data["members"] == [
+        {"room": "living_room", "source": "lr_fire_tv", "mute": False},
+        {"room": "bar", "source": "lr_fire_tv", "mute": True},
+    ]
+
+
+async def test_repairs_notices(hass: HomeAssistant, world: World) -> None:
+    from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.theater_assistant.model import parse_config as _parse
+    from custom_components.theater_assistant.repairs import async_check
+
+    config = house_config()
+    bar_tv = next(d for d in config["devices"] if d["id"] == "bar_tv")
+    bar_tv["inputs"]["hdmi_1"] = {"source": "HDMI 1", "name": "Spare"}
+    xbox = next(d for d in config["devices"] if d["id"] == "xbox")
+    xbox.pop("area")
+    async_check(hass, _parse(config))
+    await hass.async_block_till_done()
+    issues = ir.async_get(hass)
+    assert "Bar TV: Spare" in issues.async_get_issue(DOMAIN, "unconnected_input").translation_placeholders["items"]
+    assert "Xbox" in issues.async_get_issue(DOMAIN, "device_without_area").translation_placeholders["items"]
+    async_check(hass, _parse(house_config()))
+    assert issues.async_get_issue(DOMAIN, "unconnected_input") is None  # cleared when fixed

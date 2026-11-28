@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 - 2026-11-27
+
+- **Sidebar panel** (admins only, read-only):
+  - **Rooms:** state, what it's watching, the path, problems, a dry-run **Show plan** per source, and the last run step by step.
+  - **Equipment:** room, power, control and monitoring, inputs and outputs, and who is using it.
+  - **Wiring:** a diagram with the paths in use highlighted live.
+- **Device settings gain three sections:**
+  - **Room** (TVs): default source, and hidden sources.
+  - **Used by music** (receivers): pick the speakers player.
+  - **Power:** turned on and off by Home Assistant, a SofaBaton hub (an IR command to a hub device), by hand or never; plus an "on/off shown by" entity.
+- **Multi-room activities** are their own entries: add and edit them on the page. Existing ones move over on load.
+- **What a device is** is guessed first from its integration (Bravia → TV, Songpal or Denon → receiver, Fire TV, Blu-ray or Xbox → source, gofanco → matrix).
+- TVs are no longer offered as "fed by" (they have no outputs). Wiring that goes round in a loop is refused.
+- **New `theater_assistant.export_config`** returns the whole setup as YAML.
+- **Repairs notices:** devices without a room, a TV without an area, missing entities, and named inputs with nothing connected.
+
 ## 1.1.6 - 2026-11-27
 
 - **Adding a device reads it.** Theater Assistant reads the HA device's model, its inputs (a TV's or receiver's input list, a matrix's options) and its outputs (one per matrix output, else one "HDMI out"), and guesses what it is.

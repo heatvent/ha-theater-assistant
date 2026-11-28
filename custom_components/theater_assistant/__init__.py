@@ -7,8 +7,11 @@ import logging
 from typing import Any
 
 import voluptuous as vol
+import yaml
 
-from homeassistant.config_entries import ConfigEntry
+from types import MappingProxyType
+
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import Platform
 from homeassistant.core import (
     HomeAssistant,
@@ -26,13 +29,18 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN
+from .const import DOMAIN, OPT_ACTIVITIES, SUBENTRY_ACTIVITY
 from .engine import Engine
 from .memory import async_setup_memory
+from .repairs import async_check as async_check_repairs
+from .panel import async_register_panel, async_remove_panel
+from .websocket import async_register as async_register_ws
 from .model import ConfigError, HouseConfig
 from .store import (
     fingerprint,
+    house_dict,
     import_config,
     load_yaml,
     migrate_1_to_2,
@@ -50,6 +58,7 @@ type TheaterConfigEntry = ConfigEntry[Engine]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_setup_memory(hass)
     _register_services(hass)
+    async_register_ws(hass)
     return True
 
 
@@ -63,6 +72,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: TheaterConfigEntry) ->
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:
+    _move_activities(hass, entry)
     try:
         house = parse_entry(hass, entry)
     except ConfigError as err:
@@ -81,6 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
         ir.async_delete_issue(hass, DOMAIN, "config_error")
         for warning in house.warnings:
             _LOGGER.warning("Theater Assistant: %s", warning)
+    async_check_repairs(hass, house)
     engine = Engine(hass, house)
     engine.fingerprint = fingerprint(entry)
     by_device = {s.data.get("id"): s.subentry_id for s in entry.subentries.values()}
@@ -94,7 +105,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
     _place_room_entities(hass, engine)
     _update_titles(hass, entry, engine)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    integration = await async_get_integration(hass, DOMAIN)
+    await async_register_panel(hass, str(integration.version))
     return True
+
+
+@callback
+def _move_activities(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
+    """Activities kept in options (before 1.2) become their own entries, editable on the page."""
+    activities = list(entry.options.get(OPT_ACTIVITIES) or [])
+    if not activities:
+        return
+    for item in activities:
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                data=MappingProxyType(dict(item)),
+                subentry_type=SUBENTRY_ACTIVITY,
+                title=item["name"],
+                unique_id=f"activity_{item['id']}",
+            ),
+        )
+    hass.config_entries.async_update_entry(
+        entry, options={k: v for k, v in entry.options.items() if k != OPT_ACTIVITIES}
+    )
 
 
 @callback
@@ -156,8 +190,15 @@ async def _async_reload(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
     pending[entry.entry_id] = async_call_later(hass, RELOAD_DELAY, reload)
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> None:
+    from .repairs import async_clear
+
+    async_clear(hass)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    async_remove_panel(hass)
     await entry.runtime_data.async_stop()
     return unloaded
 
@@ -234,6 +275,13 @@ def _register_services(hass: HomeAssistant) -> None:
         source = _source_id(engine, room, call.data["source"])
         return engine.plan(room, source).as_dict(engine.house)
 
+    async def export(call: ServiceCall) -> ServiceResponse:
+        entry, _ = _engine(hass)
+        data = house_dict(entry)
+        data.pop("rooms", None)
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120)
+        return {"yaml": text}
+
     async def do_import(call: ServiceCall) -> ServiceResponse:
         entry, _ = _engine(hass)
         raw: Any = call.data.get("config")
@@ -288,6 +336,7 @@ def _register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema({vol.Required("room"): cv.string, vol.Required("source"): cv.string}),
         supports_response=SupportsResponse.ONLY,
     )
+    hass.services.async_register(DOMAIN, "export_config", export, supports_response=SupportsResponse.ONLY)
     hass.services.async_register(
         DOMAIN,
         "import_config",

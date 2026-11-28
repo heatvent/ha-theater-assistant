@@ -1,14 +1,26 @@
 {
   "domain": "theater_assistant",
   "name": "Theater Assistant",
-  "codeowners": ["@heatvent"],
+  "after_dependencies": [
+    "frontend",
+    "http",
+    "panel_custom"
+  ],
+  "codeowners": [
+    "@heatvent"
+  ],
   "config_flow": true,
+  "dependencies": [
+    "websocket_api"
+  ],
   "documentation": "https://github.com/heatvent/ha-theater-assistant",
   "integration_type": "hub",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/heatvent/ha-theater-assistant/issues",
-  "loggers": ["custom_components.theater_assistant"],
+  "loggers": [
+    "custom_components.theater_assistant"
+  ],
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.1.6"
+  "version": "1.2.0"
 }

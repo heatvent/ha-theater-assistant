@@ -353,6 +353,26 @@ def _normalize_device(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _check_loops(devices: dict[str, Device]) -> None:
+    """Refuse wiring that goes round in a circle (A feeds B feeds A)."""
+    state: dict[str, int] = {}  # 1 = being visited, 2 = done
+
+    def visit(device_id: str, trail: list[str]) -> None:
+        if state.get(device_id) == 2:
+            return
+        if state.get(device_id) == 1:
+            loop = trail[trail.index(device_id):] + [device_id]
+            names = " → ".join(devices[d].name for d in reversed(loop))
+            raise ConfigError(f"The wiring goes round in a loop: {names}")
+        state[device_id] = 1
+        for link in devices[device_id].feeds.values():
+            visit(link.device, [*trail, device_id])
+        state[device_id] = 2
+
+    for device_id in devices:
+        visit(device_id, [])
+
+
 def _title(area_id: str) -> str:
     return area_id.replace("_", " ").title()
 
@@ -448,6 +468,8 @@ def parse_config(
             if item.get(key):
                 override[key] = item[key]
         display.room = {**override, **display.room}
+
+    _check_loops(devices)
 
     rooms: dict[str, Room] = {}
     warnings: list[str] = []

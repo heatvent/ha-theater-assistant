@@ -16,6 +16,32 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .memory import memory
 
+# What a device usually is, by the integration it comes from.
+ROLE_BY_INTEGRATION = {
+    "braviatv": "display",
+    "samsungtv": "display",
+    "webostv": "display",
+    "philips_js": "display",
+    "vizio": "display",
+    "songpal": "processor",
+    "denonavr": "processor",
+    "yamaha": "processor",
+    "yamaha_musiccast": "processor",
+    "onkyo": "processor",
+    "anthemav": "processor",
+    "marantz": "processor",
+    "androidtv": "source",
+    "androidtv_remote": "source",
+    "apple_tv": "source",
+    "roku": "source",
+    "sony_bluray": "source",
+    "xbox": "source",
+    "playstation_network": "source",
+    "kodi": "source",
+    "nvidia_shield": "source",
+    "gofanco_matrix": "switch",
+}
+
 
 @dataclass
 class Found:
@@ -97,11 +123,15 @@ def discover(hass: HomeAssistant, device_id: str) -> Found | None:
 
     state = hass.states.get(found.entities.get("main", ""))
     attrs = state.attributes if state else {}
+    entry = hass.config_entries.async_get_entry(device.config_entry_id or "")
+    by_integration = ROLE_BY_INTEGRATION.get(entry.domain if entry else "")
     device_class = attrs.get("device_class") or next(
         (e.device_class or e.original_device_class for e in by_domain.get("media_player", [])), None
     )
     sources = list(attrs.get("source_list") or []) or memory(hass).get(found.entities.get("main"))
-    if device_class == "tv":
+    if by_integration:
+        found.role = by_integration
+    elif device_class == "tv":
         found.role = "display"
     elif device_class == "receiver" or attrs.get("sound_mode_list"):
         found.role = "processor"

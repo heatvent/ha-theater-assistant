@@ -54,6 +54,32 @@
             "names": {
               "name": "Names",
               "description": "Friendly names for this device's inputs and outputs, used in every dropdown."
+            },
+            "room": {
+              "name": "Room",
+              "description": "This display makes a room. Pick its default source, and any sources to leave out of its list.",
+              "data": {
+                "default_source": "Default source",
+                "hidden_sources": "Hide these sources"
+              }
+            },
+            "music": {
+              "name": "Used by music",
+              "description": "If this receiver is also a music zone, pick its speakers player. Watching TV then stops the music first, and turning the room off leaves the receiver on while music plays.",
+              "data": {
+                "speakers": "Speakers (media player)"
+              }
+            },
+            "power": {
+              "name": "Power",
+              "description": "Who turns it on and off, and which entity shows whether it is on.",
+              "data": {
+                "control": "Turned on and off by",
+                "monitor": "On/off shown by (optional entity)",
+                "hub": "SofaBaton hub (remote entity)",
+                "hub_device": "Hub device name",
+                "hub_command": "Power command"
+              }
             }
           }
         },
@@ -91,6 +117,40 @@
       "progress": {
         "read": "Turning on {name} and reading its inputs. This takes up to 40 seconds."
       }
+    },
+    "activity": {
+      "entry_type": "Multi-room activity",
+      "initiate_flow": {
+        "user": "Add multi-room activity"
+      },
+      "step": {
+        "user": {
+          "title": "Multi-room activity",
+          "description": "The same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. {error}",
+          "data": {
+            "name": "Name",
+            "source": "Source",
+            "rooms": "Rooms",
+            "muted": "Muted rooms"
+          }
+        },
+        "reconfigure": {
+          "title": "Multi-room activity",
+          "description": "{error}",
+          "data": {
+            "name": "Name",
+            "source": "Source",
+            "rooms": "Rooms",
+            "muted": "Muted rooms"
+          }
+        }
+      },
+      "error": {
+        "invalid": "Not saved: {error}"
+      },
+      "abort": {
+        "reconfigure_successful": "Saved."
+      }
     }
   },
   "entity": {
@@ -110,6 +170,22 @@
     "config_error": {
       "title": "Theater Assistant config is not usable",
       "description": "{error}\n\nFix it with theater_assistant.import_config, or edit the device or room."
+    },
+    "device_without_area": {
+      "title": "Theater Assistant: devices without a room",
+      "description": "These devices have no area, so Theater Assistant can't tell which room they are in:\n{items}\n\nGive their Home Assistant devices an area, or set a room in each device's settings."
+    },
+    "display_without_area": {
+      "title": "Theater Assistant: a TV without a room",
+      "description": "A room is an area with a display in it. These displays have no area, so they make no room:\n{items}\n\nGive them an area."
+    },
+    "missing_entity": {
+      "title": "Theater Assistant: missing entities",
+      "description": "These entities used by Theater Assistant don't exist (renamed or removed?):\n{items}\n\nOpen the device in Theater Assistant, or add it again."
+    },
+    "unconnected_input": {
+      "title": "Theater Assistant: inputs not connected",
+      "description": "These inputs have a name but nothing plugged into them:\n{items}\n\nConnect them in the device's settings, or clear their name to leave them out."
     }
   },
   "services": {
@@ -192,6 +268,10 @@
           "description": "The config as an object."
         }
       }
+    },
+    "export_config": {
+      "name": "Export config",
+      "description": "Return the whole setup (devices, connections, rooms and activities) as YAML, ready for import_config."
     }
   }
 }

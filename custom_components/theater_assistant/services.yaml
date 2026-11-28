@@ -39,6 +39,7 @@ plan:
       required: true
       example: blu_ray
       selector: {text: {}}
+export_config:
 import_config:
   fields:
     yaml:

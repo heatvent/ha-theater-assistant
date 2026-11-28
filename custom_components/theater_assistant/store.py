@@ -18,7 +18,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import OPT_ACTIVITIES, SUBENTRY_DEVICE, SUBENTRY_ROOM
+from .const import OPT_ACTIVITIES, SUBENTRY_ACTIVITY, SUBENTRY_DEVICE, SUBENTRY_ROOM
 from .model import HouseConfig, parse_config
 
 
@@ -30,7 +30,10 @@ def house_dict(entry: ConfigEntry) -> dict[str, Any]:
     return {
         "devices": devices,
         "rooms": rooms,
-        "activities": list(entry.options.get(OPT_ACTIVITIES, [])),
+        "activities": [
+            *entry.options.get(OPT_ACTIVITIES, []),
+            *(dict(s.data) for s in entry.subentries.values() if s.subentry_type == SUBENTRY_ACTIVITY),
+        ],
     }
 
 
@@ -101,7 +104,9 @@ def import_config(hass: HomeAssistant, entry: ConfigEntry, raw: dict[str, Any]) 
     devices = fold_rooms(raw)
     # Update devices in place (same subentry, so their room entities stay put),
     # add new ones, and remove the ones no longer in the config.
-    existing = {s.unique_id: s for s in entry.subentries.values()}
+    existing = {
+        s.unique_id: s for s in entry.subentries.values() if s.subentry_type != SUBENTRY_ACTIVITY
+    }
     wanted = {f"device_{item['id']}": item for item in devices}
     for unique_id, subentry in existing.items():
         if unique_id not in wanted:
@@ -121,10 +126,31 @@ def import_config(hass: HomeAssistant, entry: ConfigEntry, raw: dict[str, Any]) 
                     unique_id=unique_id,
                 ),
             )
-    hass.config_entries.async_update_entry(
-        entry,
-        options={**entry.options, OPT_ACTIVITIES: list(raw.get("activities") or [])},
-    )
+    # Activities: one entry each, updated in place like the devices.
+    have = {s.unique_id: s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_ACTIVITY}
+    want = {f"activity_{item['id']}": item for item in raw.get("activities") or []}
+    for unique_id, subentry in have.items():
+        if unique_id not in want:
+            hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
+    for unique_id, item in want.items():
+        if unique_id in have:
+            hass.config_entries.async_update_subentry(
+                entry, have[unique_id], data=MappingProxyType(dict(item)), title=item["name"]
+            )
+        else:
+            hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(
+                    data=MappingProxyType(dict(item)),
+                    subentry_type=SUBENTRY_ACTIVITY,
+                    title=item["name"],
+                    unique_id=unique_id,
+                ),
+            )
+    if OPT_ACTIVITIES in entry.options:
+        hass.config_entries.async_update_entry(
+            entry, options={k: v for k, v in entry.options.items() if k != OPT_ACTIVITIES}
+        )
     return house
 
 

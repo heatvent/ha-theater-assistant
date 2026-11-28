@@ -6,6 +6,7 @@ DOMAIN = "theater_assistant"
 
 SUBENTRY_DEVICE = "device"
 SUBENTRY_ROOM = "room"
+SUBENTRY_ACTIVITY = "activity"
 OPT_ACTIVITIES = "activities"
 
 ENTITY_PREFIX = "ta_"

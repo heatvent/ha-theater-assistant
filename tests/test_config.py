@@ -64,14 +64,14 @@ async def test_import_replaces_the_config(hass: HomeAssistant, caplog, monkeypat
     await hass.async_block_till_done()
     # Reloaded once, after the last item: never with half a house.
     assert "not usable" not in caplog.text
-    assert len(entry.subentries) == 11  # one per device; rooms are worked out
+    assert len(entry.subentries) == 12  # one per device, plus the activity; rooms are worked out
     assert hass.states.get("media_player.ta_living_room") is not None
 
     with pytest.raises(ServiceValidationError, match="Not imported"):
         await hass.services.async_call(
             DOMAIN, "import_config", {"yaml": "devices: [{id: tv, name: TV, role: display, inputs: {h: {from: nope}}}]"}, blocking=True
         )
-    assert len(entry.subentries) == 11  # nothing changed
+    assert len(entry.subentries) == 12  # nothing changed
 
 
 
@@ -138,3 +138,16 @@ async def test_import_updates_devices_in_place(hass: HomeAssistant, monkeypatch)
     await hass.async_block_till_done()
     after = {s.unique_id: s.subentry_id for s in entry.subentries.values()}
     assert after == before  # same subentries: room entities aren't recreated
+
+
+
+def test_a_wiring_loop_is_refused() -> None:
+    config = house_config()
+    lr_fire = next(d for d in config["devices"] if d["id"] == "lr_fire_tv")
+    lr_fire["inputs"] = {"hdmi": {"source": "HDMI", "from": "lr_receiver.out"}}
+    lr_receiver = next(d for d in config["devices"] if d["id"] == "lr_receiver")
+    lr_receiver["outputs"] = ["out", "out_2"]
+    lr_tv = next(d for d in config["devices"] if d["id"] == "lr_tv")
+    lr_tv["inputs"]["hdmi_3"]["from"] = "lr_receiver.out_2"
+    with pytest.raises(ConfigError, match="loop"):
+        parse_config(config)

@@ -14,6 +14,8 @@ It controls the equipment through the integrations you already have: Sony Bravia
 - [Install](#install)
 - [Set up: add your devices](#set-up-add-your-devices)
 - [Device settings](#device-settings)
+- [Multi-room activities](#multi-room-activities)
+- [The sidebar panel](#the-sidebar-panel)
 - [Rooms](#rooms)
 - [What it adds to Home Assistant](#what-it-adds-to-home-assistant)
 - [How a watch works](#how-a-watch-works)
@@ -64,12 +66,34 @@ Click the gear of a device to open its settings, which are a single page:
 - **Inputs:** one dropdown per input, listing every other device's outputs, plus "Not connected". Pick what is plugged into it.
 - **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
 - **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
+- **Room** (TVs only): the room's default source, and sources to leave out of its list.
+- **Used by music** (receivers only, folded): the speakers player if the receiver is also a music zone. See [Sharing with music](#sharing-with-music).
+- **Power** (folded): who turns it on and off, and which entity shows whether it's on:
+  - **Home Assistant** (the default);
+  - **a SofaBaton hub**, sending a named IR command to a hub device (e.g. "Xbox", "PowerToggle");
+  - **by hand** (Home Assistant doesn't);
+  - **never** (e.g. a PC that must not be woken or put to sleep).
+
+  An "on/off shown by" entity lets Theater Assistant know a device's real state, even one it never powers. A room watching a source that reports off shows `degraded`.
 
 A cable can be set from either end. Setting the matrix's "out 1" to "Bar TV › HDMI 3" is the same as setting the Bar TV's "HDMI 3" to "HDMI Matrix › out 1", and the other device is updated to match. A TV is an endpoint, so it only has inputs.
 
 Every save is checked against the whole house, and the page says what's wrong if it isn't usable, e.g. one output plugged into two inputs.
 
 Theater Assistant remembers each device's input list whenever it's on. So the settings page shows every input even while the TV is off, once the TV has been on.
+
+## Multi-room activities
+
+**Add multi-room activity** on the integration page puts the same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. Start it with `theater_assistant.activity`.
+
+## The sidebar panel
+
+Admins get a **Theater Assistant** item in the sidebar. It is read-only: everything you change is still changed in the settings. It has three tabs:
+- **Rooms:** a card per room with its state, what it's watching, the path (source → … → TV), and any device with a problem. Each card also has:
+  - **Show plan:** pick a source and see what watching it would do: which devices turn on, which inputs switch, what stays on and why. It's a dry run; nothing is sent.
+  - **Last run:** the room's last watch or off, step by step, with times and results.
+- **Equipment:** each device with its room, power state, how it's controlled and watched, its inputs and outputs, and who is using it right now (rooms, music).
+- **Wiring:** every device and cable, with the paths in use highlighted live.
 
 ## Rooms
 
@@ -140,10 +164,11 @@ See `external_users` in [examples/house.yaml](examples/house.yaml).
 | `theater_assistant.plan` | `room`, `source`. A dry run: returns the path and the inputs it would set, and does nothing. |
 | `theater_assistant.release` | `device`. Turn one device off if nothing uses it (for troubleshooting). |
 | `theater_assistant.import_config` | `yaml` or `config`. Replace the whole setup from a file; see below. |
+| `theater_assistant.export_config` | Returns the whole setup as YAML (a backup, or to edit and import again). |
 
 ## Advanced: config reference and import
 
-Everything the screens set, plus fine-tuning (timings, read-back, ordering rules), can be written as YAML and imported with `theater_assistant.import_config`. This is the quickest way to set up a whole house, or to restore one. **Diagnostics** (on the integration page) downloads the current setup in the same form.
+Everything the screens set, plus fine-tuning (timings, read-back, ordering rules), can be written as YAML and imported with `theater_assistant.import_config`. This is the quickest way to set up a whole house, or to restore one. `theater_assistant.export_config` returns the current setup in the same form, and so does **Diagnostics** on the integration page.
 
 The import is checked first, and nothing changes if it isn't usable. Devices that already exist are updated in place. A full example, for a house with three rooms, a media closet, two receivers, an HDMI matrix, two Fire TVs, a Blu-ray, an Xbox and a PC, is in [examples/house.yaml](examples/house.yaml).
 
@@ -196,10 +221,11 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 - **The room shows `degraded`.** Open `sensor.ta_<room>_av_status` and look at `last_run`: each step, its result, and how long it took. A Blu-ray that came up "half-on" (on, but its remote control service didn't start) is reported this way on purpose. The player needs a restart at the unit.
 - **The room's source shows "Other".** The TV or receiver is on an input that isn't connected in Theater Assistant, e.g. a TV app. Connect that input, or ignore it.
 - **What would it do?** Run `theater_assistant.plan` for the room and source. It returns the path and every input it would set, without touching anything.
+- **Repairs** (Settings › Repairs) lists anything in the setup that needs a look: devices without a room, a TV without an area (so it makes no room), entities that no longer exist, and inputs with a name but nothing connected.
 - **Debug logs:** in `configuration.yaml`, add `logger: logs: custom_components.theater_assistant: debug`.
 
 ## Not yet
 
 - SofaBaton hubs as triggers, and IR commands through a hub (e.g. Xbox power).
 - Releasing equipment automatically when a room changes source outside Theater Assistant (it happens at the next watch or off).
-- A sidebar panel showing the wiring with live state.
+- Editing the wiring from the sidebar panel (it's read-only for now).

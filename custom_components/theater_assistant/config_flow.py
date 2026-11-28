@@ -11,6 +11,7 @@ another device's input). A cable can be set from either end.
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -28,6 +29,8 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.selector import (
     AreaSelector,
     DeviceSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     DeviceSelectorConfig,
     SelectOptionDict,
     SelectSelector,
@@ -37,7 +40,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
-from .const import DOMAIN, ROLE_DISPLAY, ROLES, SUBENTRY_DEVICE
+from .const import DOMAIN, ROLE_DISPLAY, ROLES, SUBENTRY_ACTIVITY, SUBENTRY_DEVICE
 from .discover import Found, discover, needs_power_on
 from .graph import make_plan
 from .model import ConfigError, HouseConfig, parse_config
@@ -76,7 +79,7 @@ class TheaterAssistantConfigFlow(ConfigFlow, domain=DOMAIN):
         cls, config_entry: ConfigEntry
     ) -> dict[str, type[ConfigSubentryFlow]]:
         # Rooms are worked out from the devices (a room = an area with a display).
-        return {SUBENTRY_DEVICE: DeviceFlow}
+        return {SUBENTRY_DEVICE: DeviceFlow, SUBENTRY_ACTIVITY: ActivityFlow}
 
 
 def _role_selector() -> SelectSelector:
@@ -450,6 +453,139 @@ class DeviceFlow(ConfigSubentryFlow):
             result["outputs"] = outputs
         return result
 
+    # Room, music and power sections
+
+    _OFF = "['off', 'standby', 'unavailable', 'unknown', '']"
+
+    def _room_section(self, current: dict[str, Any], house: HouseConfig | None) -> dict[Any, Any]:
+        room = next((r for r in (house.rooms.values() if house else []) if r.display == current["id"]), None)
+        if room is None:
+            return {}
+        from .graph import reachable_sources
+
+        reachable = reachable_sources(house, room.id)
+        options = [SelectOptionDict(value=s, label=house.source_name(s)) for s in reachable]
+        hidden = [s for s in reachable if s not in room.sources]
+        return {
+            vol.Optional("default_source", default=room.default_source or ""): SelectSelector(
+                SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+            ),
+            vol.Optional("hidden_sources", default=hidden): SelectSelector(
+                SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.LIST)
+            ),
+        }
+
+    @staticmethod
+    def _apply_room(item: dict[str, Any], answers: dict[str, Any], house: HouseConfig | None) -> dict[str, Any]:
+        if not answers:
+            return item
+        room = dict(item.get("room") or {})
+        hidden = list(answers.get("hidden_sources") or [])
+        if "sources" in room:
+            room["sources"] = [s for s in room["sources"] if s not in hidden]
+            if house:
+                from .graph import reachable_sources
+
+                room_obj = next((r for r in house.rooms.values() if r.display == item["id"]), None)
+                if room_obj:
+                    for s_id in reachable_sources(house, room_obj.id):
+                        if s_id not in hidden and s_id not in room["sources"]:
+                            room["sources"].append(s_id)
+        room["hidden_sources"] = hidden
+        if answers.get("default_source"):
+            room["default_source"] = answers["default_source"]
+        return {**item, "room": room}
+
+    @staticmethod
+    def _music_entity(item: dict[str, Any]) -> str | None:
+        for user in item.get("external_users") or []:
+            for action in user.get("on_take") or []:
+                target = (action.get("target") or {}).get("entity_id")
+                if action.get("action") == "media_player.turn_off" and isinstance(target, str):
+                    return target
+        return None
+
+    def _apply_music(self, item: dict[str, Any], entity_id: str | None) -> dict[str, Any]:
+        users = [
+            u for u in (item.get("external_users") or [])
+            if not any(
+                a.get("action") == "media_player.turn_off" and (a.get("target") or {}).get("entity_id") == self._music_entity(item)
+                for a in u.get("on_take") or []
+            )
+        ]
+        if entity_id:
+            users.insert(
+                0,
+                {
+                    "id": f"{item['id']}_music",
+                    "active": "{{ states('%s') not in %s }}" % (entity_id, self._OFF),
+                    "on_take": [{"action": "media_player.turn_off", "target": {"entity_id": entity_id}}],
+                    "input_unreliable_while_active": True,
+                },
+            )
+        return {**item, "external_users": users}
+
+    @staticmethod
+    def _power_monitor(item: dict[str, Any]) -> str | None:
+        match = re.match(r"\{\{ (?:states|is_state)\('([a-z_]+\.[a-z0-9_]+)'", (item.get("power") or {}).get("state") or "")
+        return match.group(1) if match else None
+
+    @staticmethod
+    def _power_control(item: dict[str, Any]) -> str:
+        power = item.get("power") or {}
+        if power.get("never_power"):
+            return "never"
+        return power.get("controller", "ha")
+
+    def _power_section(self, item: dict[str, Any]) -> dict[Any, Any]:
+        power = item.get("power") or {}
+        sofa = next((a for a in power.get("on") or [] if a.get("action") == "remote.send_command"), {})
+        fields: dict[Any, Any] = {
+            vol.Required("control", default=self._power_control(item)): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value="ha", label="Home Assistant turns it on and off"),
+                        SelectOptionDict(value="sofabaton", label="A SofaBaton hub sends its IR power command"),
+                        SelectOptionDict(value="none", label="By hand (Home Assistant doesn't)"),
+                        SelectOptionDict(value="never", label="Never turned on or off (e.g. a PC)"),
+                    ],
+                    mode=SelectSelectorMode.LIST,
+                )
+            ),
+            vol.Optional("monitor"): EntitySelector(EntitySelectorConfig()),
+            vol.Optional("hub"): EntitySelector(EntitySelectorConfig(domain="remote")),
+            vol.Optional("hub_device", default=(sofa.get("data") or {}).get("device", "")): TextSelector(),
+            vol.Optional("hub_command", default=(sofa.get("data") or {}).get("command", "")): TextSelector(),
+        }
+        return fields
+
+    def _apply_power(self, item: dict[str, Any], answers: dict[str, Any]) -> dict[str, Any]:
+        if not answers:
+            return item
+        power = dict(item.get("power") or {})
+        control = answers.get("control", "ha")
+        power.pop("never_power", None)
+        power["controller"] = "ha" if control == "never" else control
+        if control == "never":
+            power["never_power"] = True
+        if control == "sofabaton":
+            hub = answers.get("hub")
+            data = {"device": answers.get("hub_device", ""), "command": answers.get("hub_command", "")}
+            if hub and data["device"] and data["command"]:
+                action = {"action": "remote.send_command", "target": {"entity_id": hub}, "data": data}
+                power["on"] = [action]
+                power["off"] = [action]
+        else:
+            for key in ("on", "off"):
+                if any(a.get("action") == "remote.send_command" for a in power.get(key) or []):
+                    power.pop(key, None)
+        monitor = answers.get("monitor")
+        if monitor:
+            power["state"] = "{{ states('%s') not in %s }}" % (monitor, self._OFF)
+        elif self._power_monitor(item):
+            power.pop("state", None)
+        return {**item, "power": power}
+
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -462,6 +598,8 @@ class DeviceFlow(ConfigSubentryFlow):
         input_labels = self._input_labels(current)
         output_choices = [SelectOptionDict(value=NOT_CONNECTED, label="Not connected")]
         for other in others:
+            if other.get("role") == ROLE_DISPLAY:
+                continue  # a TV is an endpoint: nothing comes out of it
             ports = self._output_ports(other)
             for port in ports:
                 output_choices.append(
@@ -522,6 +660,10 @@ class DeviceFlow(ConfigSubentryFlow):
                 item = self._set_input(item, extra, None, ins.get("add_input_from", NOT_CONNECTED))
             names = user_input.get("names") or {}
             item = self._apply_names(item, names)
+            item = self._apply_room(item, user_input.get("room") or {}, house)
+            if "music" in user_input:
+                item = self._apply_music(item, (user_input.get("music") or {}).get("speakers"))
+            item = self._apply_power(item, user_input.get("power") or {})
             changed = {own_id: item}
             outs = user_input.get("outputs") or {}
             for port in own_ports:
@@ -574,13 +716,95 @@ class DeviceFlow(ConfigSubentryFlow):
             schema[vol.Required("inputs")] = section(vol.Schema(input_fields), {"collapsed": False})
         if output_fields:
             schema[vol.Required("outputs")] = section(vol.Schema(output_fields), {"collapsed": False})
+        room_fields = self._room_section(current, house)
+        if room_fields:
+            schema[vol.Required("room")] = section(vol.Schema(room_fields), {"collapsed": False})
+        if current.get("role") == "processor":
+            schema[vol.Required("music")] = section(
+                vol.Schema({vol.Optional("speakers"): EntitySelector(EntitySelectorConfig(domain="media_player"))}),
+                {"collapsed": True},
+            )
+        schema[vol.Required("power")] = section(vol.Schema(self._power_section(current)), {"collapsed": True})
         name_fields = self._name_fields(current, own_ports)
         if name_fields:
             schema[vol.Required("names")] = section(vol.Schema(name_fields), {"collapsed": True})
-        suggested = {"area": current.get("area")} if current.get("area") else {}
+        suggested: dict[str, Any] = {"area": current.get("area")} if current.get("area") else {}
+        power_suggest: dict[str, Any] = {}
+        if monitor := self._power_monitor(current):
+            power_suggest["monitor"] = monitor
+        sofa = next((a for a in (current.get("power") or {}).get("on") or [] if a.get("action") == "remote.send_command"), None)
+        if sofa:
+            power_suggest["hub"] = (sofa.get("target") or {}).get("entity_id")
+        if power_suggest:
+            suggested["power"] = power_suggest
+        if current.get("role") == "processor" and (music := self._music_entity(current)):
+            suggested["music"] = {"speakers": music}
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(vol.Schema(schema), suggested),
             errors=errors,
             description_placeholders=placeholders,
         )
+
+
+class ActivityFlow(ConfigSubentryFlow):
+    """A multi-room activity: the same source in several rooms, some muted."""
+
+    def _house(self) -> HouseConfig:
+        return parse_config(house_dict(self._get_entry()), *area_resolvers(self.hass))
+
+    async def _form(self, step_id: str, user_input: dict[str, Any] | None, current: dict[str, Any] | None):
+        errors: dict[str, str] = {}
+        placeholders = {"error": ""}
+        house = self._house()
+        if user_input is not None:
+            name = user_input["name"].strip()
+            rooms = user_input.get("rooms") or []
+            muted = set(user_input.get("muted") or [])
+            item = {
+                "id": (current or {}).get("id") or slugify(name) or "activity",
+                "name": name,
+                "members": [{"room": r, "source": user_input["source"], "mute": r in muted} for r in rooms],
+            }
+            data = house_dict(self._get_entry())
+            data["activities"] = [a for a in data["activities"] if a.get("id") != item["id"]] + [item]
+            try:
+                if len(rooms) < 2:
+                    raise ConfigError("Pick at least two rooms")
+                parse_config(data, *area_resolvers(self.hass))
+            except ConfigError as err:
+                errors["base"] = "invalid"
+                placeholders["error"] = str(err)
+            else:
+                if current is None:
+                    return self.async_create_entry(title=name, data=item, unique_id=f"activity_{item['id']}")
+                return self.async_update_and_abort(
+                    self._get_entry(), self._get_reconfigure_subentry(), title=name, data=item
+                )
+        room_options = [SelectOptionDict(value=r.id, label=r.name) for r in house.rooms.values()]
+        source_ids = list(dict.fromkeys(s for r in house.rooms.values() for s in r.sources))
+        source_options = [SelectOptionDict(value=s, label=house.source_name(s)) for s in source_ids]
+        members = (current or {}).get("members") or []
+        schema = vol.Schema(
+            {
+                vol.Required("name", default=(current or {}).get("name", "")): TextSelector(),
+                vol.Required("source", default=(members[0]["source"] if members else vol.UNDEFINED)): SelectSelector(
+                    SelectSelectorConfig(options=source_options, mode=SelectSelectorMode.DROPDOWN)
+                ),
+                vol.Required("rooms", default=[m["room"] for m in members]): SelectSelector(
+                    SelectSelectorConfig(options=room_options, multiple=True, mode=SelectSelectorMode.LIST)
+                ),
+                vol.Optional("muted", default=[m["room"] for m in members if m.get("mute")]): SelectSelector(
+                    SelectSelectorConfig(options=room_options, multiple=True, mode=SelectSelectorMode.LIST)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id=step_id, data_schema=schema, errors=errors, description_placeholders=placeholders
+        )
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._form("user", user_input, None)
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._form("reconfigure", user_input, dict(self._get_reconfigure_subentry().data))
