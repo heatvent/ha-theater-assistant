@@ -103,6 +103,7 @@ class World:
                 "select_option",
                 "send_command",
                 "media_stop",
+                "volume_set",
             ):
                 self.hass.services.async_register(domain, service, self._handle)
         for name, rx in (("living_room_receiver_playing", LR_RX), ("theater_receiver_playing", TH_RX)):
@@ -169,6 +170,8 @@ class World:
             self.set(entity_id, self.state(entity_id), sound_mode=data["sound_mode"])
         elif service == "volume_mute":
             self.set(entity_id, self.state(entity_id), is_volume_muted=data["is_volume_muted"])
+        elif service == "volume_set":
+            self.set(entity_id, self.state(entity_id), volume_level=data["volume_level"])
         elif service == "select_option":
             self.set(entity_id, data["option"])
         elif service == "media_stop":

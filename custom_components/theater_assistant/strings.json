@@ -62,10 +62,13 @@
                 "default_source": "Default source",
                 "hidden_sources": "Hide these sources",
                 "music_takes_tv_off": "Turn the TV off when music takes the audio",
-                "hub_activity_select": "SofaBaton hub activity (set to Powered Off then)"
+                "hub_activity_select": "SofaBaton hub activity (set to Powered Off when the room goes off)",
+                "hub_activities": "This room uses the hub only in these activities"
               },
               "data_description": {
-                "music_takes_tv_off": "When one of the receiver's music players starts playing while this room is on, the TV side turns off and the receiver stays with the music."
+                "music_takes_tv_off": "When one of the receiver's music players starts playing while this room is on, the TV side turns off and the receiver stays with the music.",
+                "hub_activity_select": "Set to Powered Off when the room turns off, when music takes it, or when its TV is seen off for 15 seconds; never while it is starting, and not while another room still uses the activity.",
+                "hub_activities": "For a hub shared with another room (the Bar on the Theater's hub): leave empty if the hub is this room's own."
               }
             },
             "music": {
@@ -85,6 +88,10 @@
                 "hub_device": "Hub device name",
                 "hub_command": "Power command"
               }
+            },
+            "sound": {
+              "name": "Sound mode when watching",
+              "description": "The receiver's sound mode for each input, set after the input is chosen and again when the receiver comes on by itself (unless music is playing on it). Leave empty to leave the mode alone."
             }
           }
         },
@@ -137,6 +144,12 @@
             "source": "Source",
             "rooms": "Rooms",
             "muted": "Muted rooms"
+          },
+          "sections": {
+            "volume": {
+              "name": "Start volume",
+              "description": "Optional, per room: the volume its audio starts at (0-100 %). Muted rooms start muted."
+            }
           }
         },
         "reconfigure": {
@@ -147,6 +160,12 @@
             "source": "Source",
             "rooms": "Rooms",
             "muted": "Muted rooms"
+          },
+          "sections": {
+            "volume": {
+              "name": "Start volume",
+              "description": "Optional, per room: the volume its audio starts at (0-100 %). Muted rooms start muted."
+            }
           }
         }
       },

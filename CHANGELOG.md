@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0 - 2026-11-27
+
+- **SofaBaton hub sync.** A room's hub activity select is set to "Powered Off" when the room is turned off, when music takes it, or when its TV is seen off for 15 seconds. Never while the room is starting, and not when it is already Powered Off, unavailable or unknown.
+  - A hub shared by two rooms: the room that borrows it lists the activities it uses (Room setting **This room uses the hub only in these activities**). The hub is parked only when no room that is on still uses its current activity.
+  - The step is in the room's last run.
+- **Sound mode when watching** (receiver settings): a sound mode per input.
+  - Set after the input is routed, and sent once more if it didn't show up.
+  - Set again when the receiver comes on by itself, unless music is playing on it.
+- **Room remote:** `remote.ta_<room>` sends keys to the remote of the source the room is watching, and does nothing (logging why) for a source Home Assistant doesn't control.
+  - `media_player.ta_<room>` shows `source_device`, `source_remote` and `audio_entity`.
+- **Multi-room activities:** a start volume per room, besides muted.
+- The example house: the Bar shares the Theater's hub in "Theater/Bar Fire TV", and the Blu-ray has its remote.
+
 ## 1.3.0 - 2026-11-27
 
 - **Music can take a room back.** A TV's Room settings gain "Turn the TV off when music takes the audio" and the room's SofaBaton hub activity select.

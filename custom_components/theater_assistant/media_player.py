@@ -108,7 +108,14 @@ class RoomPlayer(TheaterEntity, MediaPlayerEntity):
     @property
     def extra_state_attributes(self) -> dict:
         trace = self.engine.traced(self.room_id)
-        return {"room_state": self.engine.room_state(self.room_id), "path": trace.devices}
+        device, remote, _why = self.engine.source_remote(self.room_id)
+        return {
+            "room_state": self.engine.room_state(self.room_id),
+            "path": trace.devices,
+            "source_device": device.id if device else None,
+            "source_remote": remote,
+            "audio_entity": self._audio_entity(),
+        }
 
     async def async_select_source(self, source: str) -> None:
         for source_id in self._room.sources:

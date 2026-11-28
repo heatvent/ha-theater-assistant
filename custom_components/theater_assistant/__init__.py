@@ -49,7 +49,7 @@ from .store import (
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.MEDIA_PLAYER, Platform.SELECT, Platform.SENSOR]
+PLATFORMS = [Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SELECT, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type TheaterConfigEntry = ConfigEntry[Engine]
@@ -248,7 +248,7 @@ def _register_services(hass: HomeAssistant) -> None:
             raise ServiceValidationError(f"Unknown activity {call.data['activity']!r}")
         results = await asyncio.gather(
             *(
-                engine.async_watch(m["room"], m["source"], mute=m["mute"])
+                engine.async_watch(m["room"], m["source"], mute=m["mute"], volume=m.get("volume"))
                 for m in activity.members
             ),
             return_exceptions=True,

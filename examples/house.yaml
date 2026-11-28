@@ -65,6 +65,10 @@ devices:
       id: bar
       sources: [theater_fire_tv, lr_fire_tv, blu_ray]
       default_source: theater_fire_tv
+      # The Bar shares the Theater's hub, but only in the Theater/Bar activity:
+      # the hub is parked when neither room still uses that activity.
+      hub_activity_select: select.theater_x1s_hub_activity
+      hub_activities: [Theater/Bar Fire TV]
     entities: {main: media_player.sony_xr_48a90k}
     power:
       warmup: 25
@@ -196,6 +200,7 @@ devices:
     entities:
       main: media_player.blu_ray_player
       status: sensor.blu_ray_player_status
+      remote: remote.blu_ray_player_remote
     power:
       # Woken after the room's TV, then 4 s (it re-wakes TVs over CEC otherwise).
       wake: last

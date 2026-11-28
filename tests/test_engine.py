@@ -766,12 +766,18 @@ async def test_add_a_multi_room_activity(hass: HomeAssistant, world: World) -> N
     )
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {"name": "LR + Bar Fire TV", "source": "lr_fire_tv", "rooms": ["living_room", "bar"], "muted": ["bar"]},
+        {
+            "name": "LR + Bar Fire TV",
+            "source": "lr_fire_tv",
+            "rooms": ["living_room", "bar"],
+            "muted": ["bar"],
+            "volume": {"Living Room": 35},
+        },
     )
     assert result["type"] == "create_entry"
     sub = next(s for s in world.entry.subentries.values() if s.subentry_type == "activity" and s.data["id"] == "lr_bar_fire_tv")
     assert sub.data["members"] == [
-        {"room": "living_room", "source": "lr_fire_tv", "mute": False},
+        {"room": "living_room", "source": "lr_fire_tv", "mute": False, "volume": 0.35},
         {"room": "bar", "source": "lr_fire_tv", "mute": True},
     ]
 
@@ -847,3 +853,129 @@ async def test_watch_stops_a_player_that_cannot_turn_off(hass: HomeAssistant, wo
     world.set("media_player.living_room_str", "playing")
     await engine(world).async_watch("living_room", "lr_fire_tv")
     assert world.sent("media_player.media_stop", "media_player.living_room_str") == [{}]
+
+
+# The SofaBaton hub (1.4)
+
+TH_HUB = "select.theater_x1s_hub_activity"
+LR_HUB = "select.x1s_hub_activity"
+
+
+async def test_room_off_parks_the_hub(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    run = await engine(world).async_room_off("living_room")
+    assert world.state(LR_HUB) == "Powered Off"
+    assert any(s["step"] == "hub off" and s["result"] == "sent" for s in run.steps)
+
+
+async def test_a_tv_seen_off_parks_the_hub(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "HUB_OFF_SEC", 0.05)
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_HUB) == "Powered Off"
+    assert engine(world).history["living_room"][-1].kind == "hub"
+
+
+async def test_a_tv_back_on_keeps_the_hub(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "HUB_OFF_SEC", 0.1)
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "on")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_HUB) == "Fire TV"
+
+
+async def test_shared_hub_waits_for_the_bar(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("bar", "Theater Fire TV Cube")
+    world.set(TH_HUB, "Theater/Bar Fire TV")
+    await hass.async_block_till_done()
+    run = await engine(world).async_room_off("theater")
+    assert world.state(TH_HUB) == "Theater/Bar Fire TV"
+    assert any(s["step"] == "hub off" and s["result"] == "kept" for s in run.steps)
+    await settle(hass)  # the Theater TV reports off
+    run = await engine(world).async_room_off("bar")
+    assert world.state(TH_HUB) == "Powered Off", run.steps
+
+
+async def test_bar_leaves_a_theater_only_activity_alone(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("bar", "Theater Fire TV Cube")
+    world.set(TH_HUB, "Fire TV")
+    await hass.async_block_till_done()
+    await engine(world).async_room_off("bar")
+    assert world.state(TH_HUB) == "Fire TV"
+    await settle(hass)
+    await engine(world).async_room_off("theater")  # the Bar doesn't use "Fire TV"
+    assert world.state(TH_HUB) == "Powered Off"
+
+
+# Sound mode (1.4)
+
+
+async def test_receiver_on_by_itself_gets_its_sound_mode(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "RECEIVER_ON_DELAY", 0.05)
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set(LR_RX, "off", sound_mode="Multi Stereo")
+    await hass.async_block_till_done()
+    world.set(LR_RX, "on", source="FIRE TV")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.sent("media_player.select_sound_mode", LR_RX) == [
+        {"sound_mode": "Auto Format Decoding for Movie"}
+    ]
+
+
+async def test_receiver_on_for_music_keeps_its_mode(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "RECEIVER_ON_DELAY", 0.05)
+    world.watching("living_room", "Living Room Fire TV Cube")
+    world.set(LR_RX, "off", sound_mode="Multi Stereo")
+    world.set("media_player.living_room_speakers_ma", "playing")
+    await hass.async_block_till_done()
+    world.set(LR_RX, "on", source="FIRE TV")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.sent("media_player.select_sound_mode", LR_RX) == []
+
+
+# Room remote and volume (1.4)
+
+
+def _room_remote(hass: HomeAssistant, entity_id: str):
+    """The entity itself: the fake house replaces HA's remote services."""
+    return hass.data["entity_components"]["remote"].get_entity(entity_id)
+
+
+async def test_room_remote_sends_to_the_source(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    state = hass.states.get("remote.ta_living_room")
+    assert state.state == "on"
+    assert state.attributes["source_remote"] == "remote.living_room_fire_tv"
+    assert hass.states.get("media_player.ta_living_room").attributes["source_device"] == "lr_fire_tv"
+    await _room_remote(hass, "remote.ta_living_room").async_send_command(["DPAD_UP"])
+    sent = world.sent("remote.send_command", "remote.living_room_fire_tv")
+    assert sent and sent[-1]["command"] == ["DPAD_UP"]
+
+
+async def test_room_remote_does_nothing_for_xbox(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", None, rx_input="XBOX")
+    await hass.async_block_till_done()
+    state = hass.states.get("remote.ta_theater")
+    assert state.attributes["source_device"] == "xbox"
+    assert "not Home Assistant" in state.attributes["no_remote"]
+    before = len(world.calls)
+    await _room_remote(hass, "remote.ta_theater").async_send_command(["UP"])
+    assert len(world.calls) == before
+
+
+async def test_activity_start_volume(hass: HomeAssistant, world: World) -> None:
+    await engine(world).async_watch("living_room", "lr_fire_tv", volume=0.3)
+    assert world.sent("media_player.volume_set", LR_RX) == [{"volume_level": 0.3}]

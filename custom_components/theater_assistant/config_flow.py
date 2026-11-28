@@ -33,6 +33,9 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
     DeviceSelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -476,7 +479,62 @@ class DeviceFlow(ConfigSubentryFlow):
             ),
             vol.Optional("music_takes_tv_off", default=room.music_takes_tv_off): BooleanSelector(),
             vol.Optional("hub_activity_select"): EntitySelector(EntitySelectorConfig(domain="select")),
+            vol.Optional("hub_activities", default=list(room.hub_activities)): SelectSelector(
+                SelectSelectorConfig(
+                    options=self._hub_options(room.hub_activity_select, room.hub_activities),
+                    multiple=True,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
         }
+
+    def _hub_options(self, hub: str | None, chosen: list[str]) -> list[str]:
+        state = self.hass.states.get(hub) if hub else None
+        options = [o for o in ((state.attributes.get("options") if state else None) or []) if o != "Powered Off"]
+        return list(dict.fromkeys([*options, *chosen]))
+
+    # Sound mode per input (receivers)
+
+    def _sound_fields(self, item: dict[str, Any]) -> dict[Any, Any]:
+        state = self.hass.states.get((item.get("entities") or {}).get("main") or "")
+        modes = [str(m) for m in ((state.attributes.get("sound_mode_list") if state else None) or [])]
+        by_input = ((item.get("extras") or {}).get("sound_mode") or {}).get("by_input") or {}
+        fields: dict[Any, Any] = {}
+        for label, port in self._input_labels(item).items():
+            if not port:
+                continue
+            current = by_input.get(port)
+            options = list(dict.fromkeys([*modes, *([current] if current else [])]))
+            key = vol.Optional(self._display(item, label, port))
+            fields[key] = SelectSelector(
+                SelectSelectorConfig(options=options, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
+            )
+        return fields
+
+    def _sound_suggested(self, item: dict[str, Any]) -> dict[str, str]:
+        by_input = ((item.get("extras") or {}).get("sound_mode") or {}).get("by_input") or {}
+        return {
+            self._display(item, label, port): by_input[port]
+            for label, port in self._input_labels(item).items()
+            if port and by_input.get(port)
+        }
+
+    def _apply_sound(self, item: dict[str, Any], answers: dict[str, Any]) -> dict[str, Any]:
+        by_input: dict[str, str] = {}
+        for label, port in self._input_labels(item).items():
+            value = (answers.get(self._display(item, label, port)) or "").strip()
+            if port and value:
+                by_input[port] = value
+        extras = dict(item.get("extras") or {})
+        if by_input:
+            extras["sound_mode"] = {
+                **(extras.get("sound_mode") or {"action": "media_player.select_sound_mode", "field": "sound_mode"}),
+                "by_input": by_input,
+            }
+        else:
+            extras.pop("sound_mode", None)
+        return {**item, "extras": extras}
 
     @staticmethod
     def _apply_room(item: dict[str, Any], answers: dict[str, Any], house: HouseConfig | None) -> dict[str, Any]:
@@ -502,6 +560,7 @@ class DeviceFlow(ConfigSubentryFlow):
             room["hub_activity_select"] = answers["hub_activity_select"]
         else:
             room.pop("hub_activity_select", None)
+        room["hub_activities"] = [a for a in answers.get("hub_activities") or [] if a]
         return {**item, "room": room}
 
     @staticmethod
@@ -670,6 +729,8 @@ class DeviceFlow(ConfigSubentryFlow):
             item = self._apply_room(item, user_input.get("room") or {}, house)
             if "music" in user_input:
                 item = self._apply_music(item, list((user_input.get("music") or {}).get("players") or []))
+            if "sound" in user_input:
+                item = self._apply_sound(item, user_input.get("sound") or {})
             item = self._apply_power(item, user_input.get("power") or {})
             changed = {own_id: item}
             outs = user_input.get("outputs") or {}
@@ -737,6 +798,8 @@ class DeviceFlow(ConfigSubentryFlow):
                 ),
                 {"collapsed": True},
             )
+            if sound_fields := self._sound_fields(current):
+                schema[vol.Required("sound")] = section(vol.Schema(sound_fields), {"collapsed": True})
         schema[vol.Required("power")] = section(vol.Schema(self._power_section(current)), {"collapsed": True})
         name_fields = self._name_fields(current, own_ports)
         if name_fields:
@@ -752,6 +815,8 @@ class DeviceFlow(ConfigSubentryFlow):
             suggested["power"] = power_suggest
         if current.get("role") == "processor" and (players := self._music_players(current)):
             suggested["music"] = {"players": players}
+        if current.get("role") == "processor" and (sound := self._sound_suggested(current)):
+            suggested["sound"] = sound
         room_cfg = current.get("room") or {}
         if room_cfg.get("hub_activity_select"):
             suggested["room"] = {"hub_activity_select": room_cfg["hub_activity_select"]}
@@ -777,10 +842,18 @@ class ActivityFlow(ConfigSubentryFlow):
             name = user_input["name"].strip()
             rooms = user_input.get("rooms") or []
             muted = set(user_input.get("muted") or [])
+            volumes = user_input.get("volume") or {}
+            members = []
+            for r in rooms:
+                member: dict[str, Any] = {"room": r, "source": user_input["source"], "mute": r in muted}
+                level = volumes.get(house.rooms[r].name) if r in house.rooms else None
+                if level not in (None, ""):
+                    member["volume"] = round(float(level) / 100, 2)
+                members.append(member)
             item = {
                 "id": (current or {}).get("id") or slugify(name) or "activity",
                 "name": name,
-                "members": [{"room": r, "source": user_input["source"], "mute": r in muted} for r in rooms],
+                "members": members,
             }
             data = house_dict(self._get_entry())
             data["activities"] = [a for a in data["activities"] if a.get("id") != item["id"]] + [item]
@@ -801,6 +874,17 @@ class ActivityFlow(ConfigSubentryFlow):
         source_ids = list(dict.fromkeys(s for r in house.rooms.values() for s in r.sources))
         source_options = [SelectOptionDict(value=s, label=house.source_name(s)) for s in source_ids]
         members = (current or {}).get("members") or []
+        volume_fields = {
+            vol.Optional(r.name): NumberSelector(
+                NumberSelectorConfig(min=0, max=100, step=1, unit_of_measurement="%", mode=NumberSelectorMode.BOX)
+            )
+            for r in house.rooms.values()
+        }
+        volume_now = {
+            house.rooms[m["room"]].name: round(m["volume"] * 100)
+            for m in members
+            if m.get("volume") is not None and m["room"] in house.rooms
+        }
         schema = vol.Schema(
             {
                 vol.Required("name", default=(current or {}).get("name", "")): TextSelector(),
@@ -813,8 +897,10 @@ class ActivityFlow(ConfigSubentryFlow):
                 vol.Optional("muted", default=[m["room"] for m in members if m.get("mute")]): SelectSelector(
                     SelectSelectorConfig(options=room_options, multiple=True, mode=SelectSelectorMode.LIST)
                 ),
+                vol.Optional("volume"): section(vol.Schema(volume_fields), {"collapsed": not volume_now}),
             }
         )
+        schema = self.add_suggested_values_to_schema(schema, {"volume": volume_now})
         return self.async_show_form(
             step_id=step_id, data_schema=schema, errors=errors, description_placeholders=placeholders
         )

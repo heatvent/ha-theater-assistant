@@ -46,6 +46,14 @@ _LOGGER = logging.getLogger(__name__)
 MUTE_RETRY_SEC = 3
 # Music must keep playing this long before it takes the room (ignores blips).
 MUSIC_DEBOUNCE_SEC = 3
+# A display seen off this long (turned off some other way) parks the room's hub.
+HUB_OFF_SEC = 15
+HUB_OFF = "Powered Off"
+_HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
+# A receiver that comes on by itself gets its sound mode again after this long.
+RECEIVER_ON_DELAY = 5
+# How long a sent sound mode has to show up before it is sent once more.
+EXTRA_VERIFY_SEC = 4
 _ENTITY_RE = re.compile(
     r"\b(?:media_player|binary_sensor|sensor|switch|select|input_select|input_boolean|remote|light)"
     r"\.[a-z0-9_]+"
@@ -127,6 +135,8 @@ class Engine:
         self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
         self._music_timers: dict[str, CALLBACK_TYPE] = {}
+        self._hub_timers: dict[str, CALLBACK_TYPE] = {}
+        self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
         # subentry (its entities go there).
         self.fingerprint: str | None = None
@@ -146,9 +156,10 @@ class Engine:
         self._refresh(fire=False)
 
     async def async_stop(self) -> None:
-        for cancel in self._music_timers.values():
-            cancel()
-        self._music_timers.clear()
+        for timers in (self._music_timers, self._hub_timers, self._receiver_timers):
+            for cancel in timers.values():
+                cancel()
+            timers.clear()
         if self._unsub:
             self._unsub()
             self._unsub = None
@@ -205,6 +216,13 @@ class Engine:
             and new.entity_id in self.music_players()
         ):
             self._music_started(new.entity_id)
+        if (
+            new is not None
+            and new.state not in OFF_STATES
+            and old is not None
+            and old.state in OFF_STATES
+        ):
+            self._receiver_came_on(new.entity_id)
         if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
             mem.remember_state(event.data.get("new_state"))
         self._refresh(fire=True)
@@ -215,6 +233,10 @@ class Engine:
             old = self._traces.get(room_id)
             new = self.trace(room_id)
             self._traces[room_id] = new
+            if fire and old is not None and old.on and not new.on:
+                self._display_went_off(room_id)
+            elif new.on and room_id in self._hub_timers:
+                self._hub_timers.pop(room_id)()
             if fire and old is not None and (old.on, old.source) != (new.on, new.source):
                 self.hass.bus.async_fire(
                     EVENT_ROOM_CHANGED,
@@ -615,25 +637,143 @@ class Engine:
             else:
                 run.step(device.id, f"input {hop.input}", "ok" if final else "failed")
 
-    async def _extras(self, device: Device, port: str, run: Run) -> None:
+    async def _extras(self, device: Device, port: str, run: Run, *, music_check: bool = False) -> None:
         for name, extra in device.extras.items():
             value = extra["by_input"].get(port)
             if value is None:
                 continue
+            if music_check and (users := self.external_users_active(device)):
+                run.step(device.id, name, "skipped", f"used by {', '.join(users)}")
+                continue
             if extra["delay_before"]:
                 await asyncio.sleep(extra["delay_before"])
             attribute = extra.get("attribute", extra["field"])
-            state = self.hass.states.get(device.main or "")
-            if extra["only_if_different"] and state and state.attributes.get(attribute) == value:
+
+            def current() -> Any:
+                state = self.hass.states.get(device.main or "")
+                return state.attributes.get(attribute) if state else None
+
+            if extra["only_if_different"] and current() == value:
                 run.step(device.id, name, "already")
                 continue
-            if await self._step(
-                run,
-                device.id,
-                name,
-                self._call(device, {"action": extra["action"], "data": {extra["field"]: value}}),
-            ):
-                run.step(device.id, name, "sent", value)
+            spec = {"action": extra["action"], "data": {extra["field"]: value}}
+            if not await self._step(run, device.id, name, self._call(device, spec)):
+                continue
+            # A mode sent while the receiver is still waking may not stick.
+            if current() is not None and not await self._wait(lambda: current() == value, EXTRA_VERIFY_SEC):
+                if await self._step(run, device.id, name, self._call(device, spec)):
+                    run.step(device.id, name, "sent again", value)
+                continue
+            run.step(device.id, name, "sent", value)
+
+    @callback
+    def _receiver_came_on(self, entity_id: str) -> None:
+        """A receiver with sound modes came on by itself: set its mode again."""
+        for device in self.house.devices.values():
+            if device.main != entity_id or not device.extras or device.id in self._receiver_timers:
+                continue
+            self._receiver_timers[device.id] = async_call_later(
+                self.hass,
+                RECEIVER_ON_DELAY,
+                callback(lambda _now, d=device.id: self._receiver_check(d)),
+            )
+
+    @callback
+    def _receiver_check(self, device_id: str) -> None:
+        self._receiver_timers.pop(device_id, None)
+        device = self.house.devices[device_id]
+        if not self.device_on(device):
+            return
+        for room_id in self.house.rooms:
+            if room_id in self.starting or room_id in self.stopping:
+                return  # a watch or off is running; it sets what it needs
+        for room_id in self.house.rooms:
+            if device_id not in self.trace(room_id).devices or not self.trace(room_id).on:
+                continue
+            port = self.current_input(device, None)
+            if port is None or not any(port in e["by_input"] for e in device.extras.values()):
+                return
+            task = self.hass.async_create_task(self._resend_extras(room_id, device, port))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+            return
+
+    async def _resend_extras(self, room_id: str, device: Device, port: str) -> None:
+        run = Run(room_id, "sound mode", None)
+        async with self._locks[device.id]:
+            await self._extras(device, port, run, music_check=True)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        if any(s["result"] not in ("already",) for s in run.steps):
+            self.history[room_id].append(run)
+            self._notify()
+
+    # The SofaBaton hub: set to Powered Off when its room goes off.
+
+    def _hub_holder(self, hub: str, activity: str, leaving: str) -> str | None:
+        """Another room that is on and uses this hub's current activity."""
+        for other in self.house.rooms.values():
+            if other.id == leaving or other.hub_activity_select != hub:
+                continue
+            if other.id in self.starting:
+                return other.name
+            if other.id in self.stopping or not self.trace(other.id).on:
+                continue
+            if other.hub_activities and activity not in other.hub_activities:
+                continue
+            return other.name
+        return None
+
+    async def _park_hub(self, room_id: str, run: Run) -> None:
+        room = self.house.rooms[room_id]
+        hub = room.hub_activity_select
+        state = self.hass.states.get(hub) if hub else None
+        if state is None or state.state in _HUB_IDLE:
+            return
+        activity = state.state
+        if room.hub_activities and activity not in room.hub_activities:
+            run.step(hub, "hub off", "skipped", f"{activity} is not {room.name}'s")
+            return
+        if holder := self._hub_holder(hub, activity, room_id):
+            run.step(hub, "hub off", "kept", f"{activity} used by {holder}")
+            return
+        if await self._step(
+            run,
+            hub,
+            "hub off",
+            self.hass.services.async_call(
+                "select", "select_option", {"option": HUB_OFF}, target={"entity_id": hub}, blocking=True
+            ),
+        ):
+            run.step(hub, "hub off", "sent", f"was {activity}")
+
+    @callback
+    def _display_went_off(self, room_id: str) -> None:
+        room = self.house.rooms[room_id]
+        if not room.hub_activity_select or room_id in self.stopping or room_id in self._hub_timers:
+            return
+        self._hub_timers[room_id] = async_call_later(
+            self.hass, HUB_OFF_SEC, callback(lambda _now, r=room_id: self._hub_check(r))
+        )
+
+    @callback
+    def _hub_check(self, room_id: str) -> None:
+        self._hub_timers.pop(room_id, None)
+        if room_id in self.starting or room_id in self.stopping or self.trace(room_id).on:
+            return
+        task = self.hass.async_create_task(self._hub_off_seen(room_id))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _hub_off_seen(self, room_id: str) -> None:
+        run = Run(room_id, "hub", None)
+        await self._park_hub(room_id, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        if run.steps:
+            run.steps.insert(0, {"t": 0, "device": self.house.rooms[room_id].display, "step": "display", "result": "off", "detail": f"seen off {HUB_OFF_SEC} s"})
+            self.history[room_id].append(run)
+            self._notify()
 
     # Watch
 
@@ -655,11 +795,13 @@ class Engine:
                     )
         return plan
 
-    async def async_watch(self, room_id: str, source: str, *, mute: bool = False) -> Run:
+    async def async_watch(
+        self, room_id: str, source: str, *, mute: bool = False, volume: float | None = None
+    ) -> Run:
         plan = self.plan(room_id, source)
         if plan.errors:
             raise HomeAssistantError("; ".join(plan.errors))
-        return await self._run_room(room_id, self._watch(plan, mute))
+        return await self._run_room(room_id, self._watch(plan, mute, volume))
 
     async def _run_room(self, room_id: str, work: Awaitable[Run]) -> Run:
         """One run per room: a new one cancels the old (mode: restart)."""
@@ -681,7 +823,7 @@ class Engine:
             self.stopping.discard(room_id)
             self._refresh(fire=True)
 
-    async def _watch(self, plan: Plan, mute: bool) -> Run:
+    async def _watch(self, plan: Plan, mute: bool, volume: float | None = None) -> Run:
         room = self.house.rooms[plan.room]
         run = Run(plan.room, "watch", plan.source)
         self.history[plan.room].append(run)
@@ -743,6 +885,8 @@ class Engine:
         if dropped:
             await self._release(dropped, plan.room, run)
 
+        if volume is not None:
+            await self._set_volume(room.audio, volume, run)
         if mute:
             await self._mute(room.audio, run)
         run.finished = True
@@ -812,22 +956,45 @@ class Engine:
             d for d in dict.fromkeys([room.display, *trace.devices, *located]) if d != room.audio
         ]
         await self._release(devices, room_id, run)
-        hub = room.hub_activity_select
-        state = self.hass.states.get(hub) if hub else None
-        if state is not None and state.state not in ("Powered Off", "unavailable", "unknown"):
-            await self._step(
-                run,
-                hub,
-                "hub off",
-                self.hass.services.async_call(
-                    "select", "select_option", {"option": "Powered Off"}, target={"entity_id": hub}, blocking=True
-                ),
-            )
-            run.step(hub, "hub off", "sent")
+        await self._park_hub(room_id, run)
         run.finished = True
         run.duration = round(time.monotonic() - run.started, 1)
         _LOGGER.info("%s: TV side off, taken by %s", room.name, player)
         return run
+
+    async def _set_volume(self, device_id: str, volume: float, run: Run) -> None:
+        device = self.house.devices[device_id]
+        entity = device.volume or device.main
+        if await self._step(
+            run,
+            device_id,
+            "volume",
+            self.hass.services.async_call(
+                "media_player", "volume_set", {"volume_level": volume}, target={"entity_id": entity}, blocking=True
+            ),
+        ):
+            run.step(device_id, "volume", "sent", f"{round(volume * 100)}%")
+
+    # The room remote: keys go to the remote of the source the room is watching.
+
+    def source_remote(self, room_id: str) -> tuple[Device | None, str | None, str]:
+        """(source device, its remote entity, why there is none)."""
+        trace = self.traced(room_id)
+        if not trace.on:
+            return None, None, "the room is off"
+        device = self.house.devices.get(trace.source or "")
+        if device is None:
+            return None, None, "the room's source is not known"
+        remote = device.entities.get("remote")
+        if remote:
+            return device, remote, ""
+        if device.power.get("never_power"):
+            why = f"{device.name} is only watched by Home Assistant"
+        elif device.power["controller"] != "ha":
+            why = f"{device.name} is controlled by {device.power['controller']}, not Home Assistant"
+        else:
+            why = f"{device.name} has no remote entity"
+        return device, None, why
 
     async def _mute(self, device_id: str, run: Run) -> None:
         device = self.house.devices[device_id]
@@ -874,6 +1041,7 @@ class Engine:
         ]
         devices = list(dict.fromkeys([room.display, *trace.devices, room.audio, *located]))
         await self._release(devices, room_id, run)
+        await self._park_hub(room_id, run)
         run.finished = True
         run.duration = round(time.monotonic() - run.started, 1)
         return run

@@ -135,6 +135,9 @@ ROOM_OVERRIDE_SCHEMA = vol.Schema(
         vol.Optional("music_takes_tv_off", default=False): bool,
         # The room's SofaBaton hub activity select, set to "Powered Off" then.
         vol.Optional("hub_activity_select"): cv.entity_id,
+        # A hub shared with another room: this room uses it only in these activities
+        # (empty: in all of them). It is parked only when no room still uses it.
+        vol.Optional("hub_activities", default=list): vol.All(cv.ensure_list, [cv.string]),
     }
 )
 
@@ -199,6 +202,8 @@ ACTIVITY_SCHEMA = vol.Schema(
                     vol.Required("room"): _SLUG,
                     vol.Required("source"): _SLUG,
                     vol.Optional("mute", default=False): bool,
+                    # Start volume, 0-1 (the room's audio).
+                    vol.Optional("volume"): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
                 }
             )
         ],
@@ -281,6 +286,7 @@ class Room:
     area: str | None = None
     music_takes_tv_off: bool = False
     hub_activity_select: str | None = None
+    hub_activities: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -526,6 +532,7 @@ def parse_config(
             area=display.area,
             music_takes_tv_off=bool(display.room.get("music_takes_tv_off")),
             hub_activity_select=display.room.get("hub_activity_select"),
+            hub_activities=list(display.room.get("hub_activities") or []),
         )
 
     activities = {

@@ -66,7 +66,8 @@ Click the gear of a device to open its settings, which are a single page:
 - **Inputs:** one dropdown per input, listing every other device's outputs, plus "Not connected". Pick what is plugged into it.
 - **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
 - **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
-- **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select.
+- **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select (see [The SofaBaton hub](#the-sofabaton-hub)).
+- **Sound mode when watching** (receivers only, folded): the sound mode for each input, e.g. "Auto Format Decoding for Movie" on FIRE TV. It's set after the input is chosen, and again when the receiver comes on by itself (a mode sent while it's still waking may not stick), but not while music is playing on it. A mode that doesn't show up within 4 seconds is sent once more.
 - **Music on this receiver** (receivers only, folded): the music players that play through it. See [Sharing with music](#sharing-with-music).
 - **Power** (folded): who turns it on and off, and which entity shows whether it's on:
   - **Home Assistant** (the default);
@@ -84,7 +85,20 @@ Theater Assistant remembers each device's input list whenever it's on. So the se
 
 ## Multi-room activities
 
-**Add multi-room activity** on the integration page puts the same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. Start it with `theater_assistant.activity`.
+**Add multi-room activity** on the integration page puts the same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. Each room can also have a **start volume** (0–100 %). Start it with `theater_assistant.activity`.
+
+## The SofaBaton hub
+
+A room can name its SofaBaton hub's activity select (Room settings). When the room goes off, the hub is set to **Powered Off**, so the remote starts cleanly next time. That happens when:
+- the room is turned off;
+- music takes the room;
+- the TV is seen off for 15 seconds, whoever turned it off.
+
+It's never done while the room is starting, or when the hub is already Powered Off, unavailable or unknown.
+
+**A hub shared by two rooms** (the Bar using the Theater's hub in "Theater/Bar Fire TV"): give both rooms the same select, and on the room that only borrows it, list the activities it uses (**This room uses the hub only in these activities**). The hub is parked only when no room that is on still uses its current activity. So the Theater going off leaves "Theater/Bar Fire TV" running while the Bar TV is on; the Bar going off leaves a Theater-only activity alone.
+
+Each hub change is in the room's last run.
 
 ## The sidebar panel
 
@@ -110,8 +124,9 @@ Per room. The room id is the area's id; the `ta_` prefix keeps these apart from 
 
 | Entity | What it does |
 |---|---|
-| `media_player.ta_<room>` | The room as one player. On/off follows the TV. **Source** is what the room is watching right now, worked out from the devices; choosing one watches it. **Turn on** watches the default source, and **turn off** turns the room off. Volume and mute go to the room's receiver (or TV); play, pause and skip go to the current source. |
+| `media_player.ta_<room>` | The room as one player. On/off follows the TV. **Source** is what the room is watching right now, worked out from the devices; choosing one watches it. **Turn on** watches the default source, and **turn off** turns the room off. Volume and mute go to the room's receiver (or TV), whose volume and mute it shows; play, pause and skip go to the current source. Attributes: `source_device`, `source_remote` and `audio_entity`, for kiosks. |
 | `sensor.ta_<room>_av_status` | `off`, `starting`, `on`, `degraded` or `stopping`. `degraded` means a step didn't work (e.g. a Blu-ray that came up half-on), or the source being watched reports itself off. Attributes: the source, the path, and the last run step by step. |
+| `remote.ta_<room>` | Keys for whatever the room is watching: `remote.send_command` goes to that source's remote entity (e.g. the Fire TV's or the Blu-ray's). For a source Home Assistant doesn't control (an Xbox on a SofaBaton, a PC it only watches), nothing is sent and the log says why. On/off works like the media player. |
 | `select.ta_<room>_activity` | The room's sources plus Off, for dashboards and remotes. |
 
 House-wide:
