@@ -19,7 +19,8 @@ from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.template import Template
 
 from .const import (
@@ -43,6 +44,8 @@ from .model import Device, HouseConfig
 _LOGGER = logging.getLogger(__name__)
 
 MUTE_RETRY_SEC = 3
+# Music must keep playing this long before it takes the room (ignores blips).
+MUSIC_DEBOUNCE_SEC = 3
 _ENTITY_RE = re.compile(
     r"\b(?:media_player|binary_sensor|sensor|switch|select|input_select|input_boolean|remote|light)"
     r"\.[a-z0-9_]+"
@@ -123,6 +126,7 @@ class Engine:
         self._traces: dict[str, Trace] = {}
         self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
+        self._music_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
         # subentry (its entities go there).
         self.fingerprint: str | None = None
@@ -142,6 +146,9 @@ class Engine:
         self._refresh(fire=False)
 
     async def async_stop(self) -> None:
+        for cancel in self._music_timers.values():
+            cancel()
+        self._music_timers.clear()
         if self._unsub:
             self._unsub()
             self._unsub = None
@@ -168,6 +175,7 @@ class Engine:
             # Entities named in templates: power state/ready/degraded, external users.
             texts = [device.power.get(k) or "" for k in ("state", "ready", "degraded")]
             texts += [user["active"] for user in device.external_users]
+            entities.update(u["player"] for u in device.external_users if u.get("player"))
             for text in texts:
                 entities.update(_ENTITY_RE.findall(text))
         return {e for e in entities if "." in e}
@@ -189,6 +197,14 @@ class Engine:
 
     @callback
     def _on_state(self, event: Event) -> None:
+        new, old = event.data.get("new_state"), event.data.get("old_state")
+        if (
+            new is not None
+            and new.state in ("playing", "buffering")
+            and (old is None or old.state not in ("playing", "buffering"))
+            and new.entity_id in self.music_players()
+        ):
+            self._music_started(new.entity_id)
         if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
             mem.remember_state(event.data.get("new_state"))
         self._refresh(fire=True)
@@ -679,9 +695,12 @@ class Engine:
         for device in devices.values():
             for user in device.external_users:
                 if _is_true(self._render(user["active"], self._vars(device))):
+                    name = user.get("player") or user["id"]
+                    if user.get("player"):
+                        await self._step(run, device.id, f"take from {name}", self._stop_player(user["player"]))
                     for spec in user["on_take"]:
-                        await self._step(run, device.id, f"take from {user['id']}", self._call(device, spec))
-                    run.step(device.id, f"take from {user['id']}", "sent")
+                        await self._step(run, device.id, f"take from {name}", self._call(device, spec))
+                    run.step(device.id, f"take from {name}", "sent")
 
         # 2-4. Power, route and extras, each device as soon as it may.
         on_evt = {d: asyncio.Event() for d in devices}
@@ -734,6 +753,80 @@ class Engine:
             room.name,
             "degraded: " + ", ".join(run.degraded) if run.degraded else "ok",
         )
+        return run
+
+    async def _stop_player(self, entity_id: str) -> None:
+        """Turn a music player off, or stop it if it can't be turned off."""
+        state = self.hass.states.get(entity_id)
+        features = int(state.attributes.get("supported_features") or 0) if state else 0
+        service = "turn_off" if features & MediaPlayerEntityFeature.TURN_OFF else "media_stop"
+        await self.hass.services.async_call(
+            "media_player", service, target={"entity_id": entity_id}, blocking=True
+        )
+
+    # Music takes the room: the TV side goes off, the receiver stays with the music.
+
+    def music_players(self) -> dict[str, list[str]]:
+        """Player entity -> the rooms whose receiver it plays on (rooms with the setting on)."""
+        players: dict[str, list[str]] = {}
+        for room in self.house.rooms.values():
+            if not room.music_takes_tv_off:
+                continue
+            for user in self.house.devices[room.audio].external_users:
+                if user.get("player"):
+                    players.setdefault(user["player"], []).append(room.id)
+        return players
+
+    @callback
+    def _music_started(self, entity_id: str) -> None:
+        for room_id in self.music_players().get(entity_id, []):
+            if room_id in self._music_timers:
+                continue
+            self._music_timers[room_id] = async_call_later(
+                self.hass,
+                MUSIC_DEBOUNCE_SEC,
+                callback(lambda _now, r=room_id, p=entity_id: self._music_check(r, p)),
+            )
+
+    @callback
+    def _music_check(self, room_id: str, player: str) -> None:
+        self._music_timers.pop(room_id, None)
+        state = self.hass.states.get(player)
+        if state is None or state.state not in ("playing", "buffering"):
+            return  # stopped again
+        if room_id in self.starting or room_id in self.stopping or not self.trace(room_id).on:
+            return
+        self.hass.async_create_task(self._run_room(room_id, self._taken(room_id, player)))
+
+    async def _taken(self, room_id: str, player: str) -> Run:
+        room = self.house.rooms[room_id]
+        run = Run(room_id, "taken", player)
+        self.history[room_id].append(run)
+        trace = self.trace(room_id)
+        self.starting.discard(room_id)
+        self.stopping.add(room_id)
+        self._notify()
+        run.step(room.audio, "release", "kept", f"used by {player}")
+        located = [d.id for d in self.house.devices.values() if room.area and d.area == room.area]
+        devices = [
+            d for d in dict.fromkeys([room.display, *trace.devices, *located]) if d != room.audio
+        ]
+        await self._release(devices, room_id, run)
+        hub = room.hub_activity_select
+        state = self.hass.states.get(hub) if hub else None
+        if state is not None and state.state not in ("Powered Off", "unavailable", "unknown"):
+            await self._step(
+                run,
+                hub,
+                "hub off",
+                self.hass.services.async_call(
+                    "select", "select_option", {"option": "Powered Off"}, target={"entity_id": hub}, blocking=True
+                ),
+            )
+            run.step(hub, "hub off", "sent")
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        _LOGGER.info("%s: TV side off, taken by %s", room.name, player)
         return run
 
     async def _mute(self, device_id: str, run: Run) -> None:

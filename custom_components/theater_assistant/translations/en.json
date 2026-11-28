@@ -60,14 +60,19 @@
               "description": "This display makes a room. Pick its default source, and any sources to leave out of its list.",
               "data": {
                 "default_source": "Default source",
-                "hidden_sources": "Hide these sources"
+                "hidden_sources": "Hide these sources",
+                "music_takes_tv_off": "Turn the TV off when music takes the audio",
+                "hub_activity_select": "SofaBaton hub activity (set to Powered Off then)"
+              },
+              "data_description": {
+                "music_takes_tv_off": "When one of the receiver's music players starts playing while this room is on, the TV side turns off and the receiver stays with the music."
               }
             },
             "music": {
-              "name": "Used by music",
-              "description": "If this receiver is also a music zone, pick its speakers player. Watching TV then stops the music first, and turning the room off leaves the receiver on while music plays.",
+              "name": "Music on this receiver",
+              "description": "Music players that play through this receiver (e.g. its Music Assistant players). Watching TV stops them first, and turning the room off leaves the receiver on while one is on.",
               "data": {
-                "speakers": "Speakers (media player)"
+                "players": "Music players"
               }
             },
             "power": {

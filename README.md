@@ -66,8 +66,8 @@ Click the gear of a device to open its settings, which are a single page:
 - **Inputs:** one dropdown per input, listing every other device's outputs, plus "Not connected". Pick what is plugged into it.
 - **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
 - **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
-- **Room** (TVs only): the room's default source, and sources to leave out of its list.
-- **Used by music** (receivers only, folded): the speakers player if the receiver is also a music zone. See [Sharing with music](#sharing-with-music).
+- **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select.
+- **Music on this receiver** (receivers only, folded): the music players that play through it. See [Sharing with music](#sharing-with-music).
 - **Power** (folded): who turns it on and off, and which entity shows whether it's on:
   - **Home Assistant** (the default);
   - **a SofaBaton hub**, sending a named IR command to a hub device (e.g. "Xbox", "PowerToggle");
@@ -147,11 +147,12 @@ Two rooms turned off at the same time don't keep each other's equipment on. A de
 
 ## Sharing with music
 
-A receiver can also be a music zone, e.g. through Music Assistant and Amp Zone Player. Declare that on the receiver as an **external user**, with a template saying when it's active and the actions that end it. Then:
-- watching TV in that room ends the music first;
-- turning the room off leaves the receiver on while music is playing on it.
+A receiver can also play music, e.g. from Music Assistant (directly, or through an Amp Zone Player zone). In the receiver's settings, **Music on this receiver** lists the music players that play through it. Then:
+- **Watching TV takes the receiver:** any of those players that is playing is turned off first (or stopped, if it can't be turned off).
+- **Turning the room off** leaves the receiver on while one of them is playing.
+- **Music can take the room back.** In the TV's **Room** settings, tick **Turn the TV off when music takes the audio**. When one of the receiver's music players starts playing while the room is on (and keeps playing for 3 seconds), the TV side turns off: the TV, its sources, and anything else no other room needs. The receiver stays on for the music. If the room has a **SofaBaton hub activity** select, it is set to "Powered Off", so the remote starts cleanly next time. The room's last run shows "taken by <player>".
 
-See `external_users` in [examples/house.yaml](examples/house.yaml).
+Other uses of a receiver, such as a turntable on one of its inputs, are written as `external_users` with an `active` template and `on_take` actions (see [examples/house.yaml](examples/house.yaml)).
 
 ## Actions
 
@@ -209,8 +210,8 @@ The settings, by section:
 - **`input_policy`:** `only_if_different`, `retries`, `retry_delay`, `timeout`, `manual` (inputs are set by hand).
 - **`outputs`:** a list of names, or per port `{select, park, name}`. `select` is the matrix entity choosing that output's input.
 - **`extras`:** per-input settings, e.g. a sound mode: `{action, field, attribute, by_input: {port: value}, only_if_different, delay_before}`.
-- **`external_users`:** `{id, active (template), on_take (actions, each may have a condition), input_unreliable_while_active}`.
-- **`room`** (on a display): `id`, `name`, `sources` (the order shown), `hidden_sources`, `default_source`, `audio`, `not_a_room` (a second screen in the same room).
+- **`external_users`:** either `{id, player}` for a music player (in use while playing; taken by turning it off or stopping it), or `{id, active (template), on_take (actions, each may have a condition)}` for anything else.
+- **`room`** (on a display): `id`, `name`, `sources` (the order shown), `hidden_sources`, `default_source`, `audio`, `not_a_room` (a second screen in the same room), `music_takes_tv_off`, `hub_activity_select`.
 - **`activities`** (top level): `{id, name, members: [{room, source, mute}]}`.
 
 Templates can use the device's entities by role: `main`, `remote`, `status`, and so on.

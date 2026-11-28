@@ -735,12 +735,13 @@ async def test_used_by_music_on_a_receiver(hass: HomeAssistant, world: World) ->
     result = await _settings(hass, world.entry, "theater_receiver")
     assert "music" in [str(k) for k in result["data_schema"].schema]
     answers = _answers(result)
-    answers["music"] = {"speakers": "media_player.theater_speakers"}
+    assert set(_section(result, "music")) == {"players"}
+    answers["music"] = {"players": ["media_player.theater_speakers_ma"]}
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
     assert result["type"] == "abort"
     sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "theater_receiver")
-    music = [u for u in sub.data["external_users"] if "theater_speakers" in str(u["on_take"])]
-    assert len(music) == 1  # replaced, not duplicated
+    players = [u["player"] for u in sub.data["external_users"] if u.get("player")]
+    assert players == ["media_player.theater_speakers_ma"]  # replaced, not added to
     assert any(u["id"] == "turntable" for u in sub.data["external_users"])  # kept
 
 
@@ -793,3 +794,56 @@ async def test_repairs_notices(hass: HomeAssistant, world: World) -> None:
     assert "Xbox" in issues.async_get_issue(DOMAIN, "device_without_area").translation_placeholders["items"]
     async_check(hass, _parse(house_config()))
     assert issues.async_get_issue(DOMAIN, "unconnected_input") is None  # cleared when fixed
+
+
+
+# Music takes the room
+
+
+async def _music_plays(hass: HomeAssistant, world: World, player: str) -> None:
+    world.set(player, "playing")
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.15)
+    await hass.async_block_till_done()
+    await settle(hass)
+
+
+@pytest.fixture
+def quick_music(monkeypatch):
+    monkeypatch.setattr(engine_module, "MUSIC_DEBOUNCE_SEC", 0.05)
+
+
+async def test_music_takes_the_living_room(hass: HomeAssistant, world: World, quick_music) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    await _music_plays(hass, world, "media_player.living_room_speakers_ma")
+    assert world.state(TV["living_room"]) == "off"
+    assert world.state(LR_RX) == "on"  # the receiver stays with the music
+    assert world.state(LR_CUBE) == "off"
+    assert world.state("select.x1s_hub_activity") == "Powered Off"
+    run = engine(world).history["living_room"][-1]
+    assert (run.kind, run.source) == ("taken", "media_player.living_room_speakers_ma")
+    assert any(s["result"] == "kept" and "living_room_speakers_ma" in s.get("detail", "") for s in run.steps)
+
+
+async def test_a_music_blip_does_not_take_the_room(hass: HomeAssistant, world: World, quick_music) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set("media_player.living_room_str", "playing")
+    world.set("media_player.living_room_str", "idle")
+    await asyncio.sleep(0.15)
+    await hass.async_block_till_done()
+    assert world.state(TV["living_room"]) == "on"
+
+
+async def test_music_does_not_take_a_room_with_the_setting_off(hass: HomeAssistant, world: World, quick_music) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    await hass.async_block_till_done()
+    await _music_plays(hass, world, "media_player.theater_speakers_ma")
+    assert world.state(TV["theater"]) == "on"
+
+
+async def test_watch_stops_a_player_that_cannot_turn_off(hass: HomeAssistant, world: World) -> None:
+    world.set("media_player.living_room_str", "playing")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("media_player.media_stop", "media_player.living_room_str") == [{}]

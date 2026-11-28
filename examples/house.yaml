@@ -18,6 +18,9 @@ devices:
       id: living_room
       sources: [lr_fire_tv, theater_fire_tv, blu_ray]
       default_source: lr_fire_tv
+      # Music Assistant starting on the receiver turns the TV side off.
+      music_takes_tv_off: true
+      hub_activity_select: select.x1s_hub_activity
     entities: {main: media_player.sony_xr_65a80j}
     power:
       warmup: 25
@@ -43,6 +46,9 @@ devices:
       id: theater
       sources: [theater_fire_tv, lr_fire_tv, blu_ray, xbox, plex_pc]
       default_source: theater_fire_tv
+      # Off until the Theater moves over from its scripts.
+      music_takes_tv_off: false
+      hub_activity_select: select.theater_x1s_hub_activity
     entities: {main: media_player.sony_xr_83a80l}
     power:
       warmup: 25
@@ -92,11 +98,11 @@ devices:
         field: sound_mode
         by_input: {fire_tv: Auto Format Decoding for Movie}
     external_users:
-      - id: living_room_music
-        active: "{{ states('media_player.living_room_speakers') not in ['off', 'unavailable', 'unknown'] }}"
-        on_take:
-          - {action: media_player.turn_off, target: {entity_id: media_player.living_room_speakers}}
-        input_unreliable_while_active: true
+      # Music players that play through this receiver: the Amp Zone Player zone, and its
+      # Music Assistant players (through the decoder, and straight to the receiver).
+      - {id: music_living_room_speakers, player: media_player.living_room_speakers}
+      - {id: music_living_room_speakers_ma, player: media_player.living_room_speakers_ma}
+      - {id: music_living_room_str, player: media_player.living_room_str}
 
   - id: theater_receiver
     name: Theater Receiver
@@ -127,11 +133,9 @@ devices:
           pc: 2ch Stereo
         delay_before: 2
     external_users:
-      - id: theater_music
-        active: "{{ states('media_player.theater_speakers') not in ['off', 'unavailable', 'unknown'] }}"
-        on_take:
-          - {action: media_player.turn_off, target: {entity_id: media_player.theater_speakers}}
-        input_unreliable_while_active: true
+      - {id: music_theater_speakers, player: media_player.theater_speakers}
+      - {id: music_theater_speakers_ma, player: media_player.theater_speakers_ma}
+      - {id: music_theater_str, player: media_player.theater_str}
       - id: turntable
         active: "{{ is_state_attr('media_player.theater_receiver', 'source', 'RETRO HIFI') and is_state('switch.retro_hi_fi', 'on') }}"
         # Shut the turntable down; the receiver stays on for TV (as theater_watch does).

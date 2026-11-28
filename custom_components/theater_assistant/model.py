@@ -111,7 +111,11 @@ EXTRA_SCHEMA = vol.Schema(
 EXTERNAL_USER_SCHEMA = vol.Schema(
     {
         vol.Required("id"): cv.string,
-        vol.Required("active"): cv.string,
+        # A music player using this receiver (e.g. a Music Assistant player). It is
+        # active while on, taken by turning it off (or stopping it), and its starting
+        # to play can turn the room's TV side off (room setting).
+        vol.Optional("player"): cv.entity_id,
+        vol.Optional("active"): cv.string,
         vol.Optional("on_take", default=list): _ACTIONS,
         vol.Optional("input_unreliable_while_active", default=False): bool,
     }
@@ -127,6 +131,10 @@ ROOM_OVERRIDE_SCHEMA = vol.Schema(
         vol.Optional("default_source"): _SLUG,
         vol.Optional("audio"): _SLUG,
         vol.Optional("not_a_room", default=False): bool,
+        # Turn the TV side off when a music player on the room's receiver starts.
+        vol.Optional("music_takes_tv_off", default=False): bool,
+        # The room's SofaBaton hub activity select, set to "Powered Off" then.
+        vol.Optional("hub_activity_select"): cv.entity_id,
     }
 )
 
@@ -271,6 +279,8 @@ class Room:
     sources: list[str]
     default_source: str | None
     area: str | None = None
+    music_takes_tv_off: bool = False
+    hub_activity_select: str | None = None
 
 
 @dataclass
@@ -373,6 +383,20 @@ def _check_loops(devices: dict[str, Device]) -> None:
         visit(device_id, [])
 
 
+_OFF_LIST = "['off', 'standby', 'unavailable', 'unknown', '']"
+
+
+def _external_user(user: dict[str, Any]) -> dict[str, Any]:
+    """A music player user gets its `active` template from its player."""
+    user = dict(user)
+    if user.get("player") and not user.get("active"):
+        # In use while it plays: an idle or paused player doesn't hold the receiver.
+        user["active"] = "{{ states('%s') in ['playing', 'buffering'] }}" % user["player"]
+    if not user.get("active"):
+        raise ConfigError(f"External user {user['id']!r} needs `player` or `active`")
+    return user
+
+
 def _title(area_id: str) -> str:
     return area_id.replace("_", " ").title()
 
@@ -433,7 +457,7 @@ def parse_config(
             extras=dict(item["extras"]),
             volume=item.get("volume"),
             transport=item.get("transport"),
-            external_users=list(item["external_users"]),
+            external_users=[_external_user(u) for u in item["external_users"]],
             area=item.get("area") or (area_of(item) if area_of else None),
             label=item["label"],
             room=dict(item.get("room") or {}),
@@ -500,6 +524,8 @@ def parse_config(
             sources=list(display.room.get("sources") or []),
             default_source=display.room.get("default_source"),
             area=display.area,
+            music_takes_tv_off=bool(display.room.get("music_takes_tv_off")),
+            hub_activity_select=display.room.get("hub_activity_select"),
         )
 
     activities = {

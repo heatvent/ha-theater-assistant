@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 - 2026-11-27
+
+- **Music can take a room back.** A TV's Room settings gain "Turn the TV off when music takes the audio" and the room's SofaBaton hub activity select.
+  - When one of the receiver's music players starts playing while the room is on, and keeps playing for 3 seconds, the TV side turns off: the TV, its sources, and whatever else no other room needs.
+  - The receiver stays with the music, and the hub is set to "Powered Off".
+  - The run is logged as "taken by <player>".
+- **Music on this receiver:** a receiver lists the music players that play through it, e.g. its Music Assistant players and its Amp Zone Player zone.
+  - Watching TV turns a playing one off, or stops it if it can't be turned off.
+  - Room off keeps the receiver on while one plays.
+  - A player counts as using the receiver only while it plays or buffers.
+- `external_users` accept `{id, player}`. Other uses, such as a turntable, keep their `active` template and `on_take` actions.
+
 ## 1.2.0 - 2026-11-27
 
 - **Sidebar panel** (admins only, read-only):

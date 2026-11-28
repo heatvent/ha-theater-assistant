@@ -28,6 +28,7 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.selector import (
     AreaSelector,
+    BooleanSelector,
     DeviceSelector,
     EntitySelector,
     EntitySelectorConfig,
@@ -473,6 +474,8 @@ class DeviceFlow(ConfigSubentryFlow):
             vol.Optional("hidden_sources", default=hidden): SelectSelector(
                 SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.LIST)
             ),
+            vol.Optional("music_takes_tv_off", default=room.music_takes_tv_off): BooleanSelector(),
+            vol.Optional("hub_activity_select"): EntitySelector(EntitySelectorConfig(domain="select")),
         }
 
     @staticmethod
@@ -494,36 +497,40 @@ class DeviceFlow(ConfigSubentryFlow):
         room["hidden_sources"] = hidden
         if answers.get("default_source"):
             room["default_source"] = answers["default_source"]
+        room["music_takes_tv_off"] = bool(answers.get("music_takes_tv_off"))
+        if answers.get("hub_activity_select"):
+            room["hub_activity_select"] = answers["hub_activity_select"]
+        else:
+            room.pop("hub_activity_select", None)
         return {**item, "room": room}
 
     @staticmethod
-    def _music_entity(item: dict[str, Any]) -> str | None:
+    def _music_players(item: dict[str, Any]) -> list[str]:
+        """Players using this receiver: `player` users, and older turn_off-style ones."""
+        players: list[str] = []
         for user in item.get("external_users") or []:
+            if user.get("player"):
+                players.append(user["player"])
+                continue
             for action in user.get("on_take") or []:
                 target = (action.get("target") or {}).get("entity_id")
                 if action.get("action") == "media_player.turn_off" and isinstance(target, str):
-                    return target
-        return None
+                    players.append(target)
+        return list(dict.fromkeys(players))
 
-    def _apply_music(self, item: dict[str, Any], entity_id: str | None) -> dict[str, Any]:
-        users = [
+    def _apply_music(self, item: dict[str, Any], players: list[str]) -> dict[str, Any]:
+        """Replace the music players; keep other users (e.g. a turntable)."""
+        old = set(self._music_players(item))
+        kept = [
             u for u in (item.get("external_users") or [])
-            if not any(
-                a.get("action") == "media_player.turn_off" and (a.get("target") or {}).get("entity_id") == self._music_entity(item)
+            if not u.get("player")
+            and not any(
+                a.get("action") == "media_player.turn_off" and (a.get("target") or {}).get("entity_id") in old
                 for a in u.get("on_take") or []
             )
         ]
-        if entity_id:
-            users.insert(
-                0,
-                {
-                    "id": f"{item['id']}_music",
-                    "active": "{{ states('%s') not in %s }}" % (entity_id, self._OFF),
-                    "on_take": [{"action": "media_player.turn_off", "target": {"entity_id": entity_id}}],
-                    "input_unreliable_while_active": True,
-                },
-            )
-        return {**item, "external_users": users}
+        users = [{"id": f"music_{slugify(p.split('.', 1)[1])}", "player": p} for p in players]
+        return {**item, "external_users": [*users, *kept]}
 
     @staticmethod
     def _power_monitor(item: dict[str, Any]) -> str | None:
@@ -662,7 +669,7 @@ class DeviceFlow(ConfigSubentryFlow):
             item = self._apply_names(item, names)
             item = self._apply_room(item, user_input.get("room") or {}, house)
             if "music" in user_input:
-                item = self._apply_music(item, (user_input.get("music") or {}).get("speakers"))
+                item = self._apply_music(item, list((user_input.get("music") or {}).get("players") or []))
             item = self._apply_power(item, user_input.get("power") or {})
             changed = {own_id: item}
             outs = user_input.get("outputs") or {}
@@ -721,7 +728,13 @@ class DeviceFlow(ConfigSubentryFlow):
             schema[vol.Required("room")] = section(vol.Schema(room_fields), {"collapsed": False})
         if current.get("role") == "processor":
             schema[vol.Required("music")] = section(
-                vol.Schema({vol.Optional("speakers"): EntitySelector(EntitySelectorConfig(domain="media_player"))}),
+                vol.Schema(
+                    {
+                        vol.Optional("players"): EntitySelector(
+                            EntitySelectorConfig(domain="media_player", multiple=True)
+                        )
+                    }
+                ),
                 {"collapsed": True},
             )
         schema[vol.Required("power")] = section(vol.Schema(self._power_section(current)), {"collapsed": True})
@@ -737,8 +750,11 @@ class DeviceFlow(ConfigSubentryFlow):
             power_suggest["hub"] = (sofa.get("target") or {}).get("entity_id")
         if power_suggest:
             suggested["power"] = power_suggest
-        if current.get("role") == "processor" and (music := self._music_entity(current)):
-            suggested["music"] = {"speakers": music}
+        if current.get("role") == "processor" and (players := self._music_players(current)):
+            suggested["music"] = {"players": players}
+        room_cfg = current.get("room") or {}
+        if room_cfg.get("hub_activity_select"):
+            suggested["room"] = {"hub_activity_select": room_cfg["hub_activity_select"]}
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(vol.Schema(schema), suggested),

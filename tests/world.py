@@ -80,7 +80,12 @@ class World:
         self.set(BD, "off", remote_control=False)
         self.set(BD_STATUS, "standby")
         for music in (LR_MUSIC, TH_MUSIC):
-            self.set(music, "off")
+            self.set(music, "off", supported_features=256)  # TURN_OFF
+        for player in ("media_player.living_room_speakers_ma", "media_player.living_room_str",
+                       "media_player.theater_speakers_ma", "media_player.theater_str"):
+            self.set(player, "idle", supported_features=0)  # can only be stopped
+        self.set("select.x1s_hub_activity", "Fire TV")
+        self.set("select.theater_x1s_hub_activity", "Powered Off")
         self.set("switch.retro_hi_fi", "off")
         self.set("switch.niles_spk_1", "off")
         self.set("input_select.whole_home_source", "Off")
@@ -97,6 +102,7 @@ class World:
                 "volume_mute",
                 "select_option",
                 "send_command",
+                "media_stop",
             ):
                 self.hass.services.async_register(domain, service, self._handle)
         for name, rx in (("living_room_receiver_playing", LR_RX), ("theater_receiver_playing", TH_RX)):
@@ -165,6 +171,8 @@ class World:
             self.set(entity_id, self.state(entity_id), is_volume_muted=data["is_volume_muted"])
         elif service == "select_option":
             self.set(entity_id, data["option"])
+        elif service == "media_stop":
+            self.set(entity_id, "idle")
 
     def state(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)
