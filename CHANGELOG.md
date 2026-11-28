@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1 - 2026-11-27
+
+- **The turntable takes the Theater again.** Template users (`active`) now take a room with "Turn the TV off when music takes the audio" when they turn true, after the same 3 seconds, as music players do. 1.4.0 only watched music players.
+- **Paused or grouped music is taken on Watch.** A music player holds the receiver while playing, paused, or idle but still in a group: Watch turns it off, and room off keeps the receiver on. Only starting to play takes the room. A lone idle player doesn't hold (MA players sit idle while their receiver is off).
+- **Sound mode read-back.** Home Assistant re-reads the receiver (`homeassistant.update_entity`) before "already" and after sending, since songpal's `sound_mode` lags. A mode that still didn't take after a second send is logged as **not applied**, not "sent again".
+- **Activities go off together.** When music takes one room of a running multi-room activity, its other rooms go off too (activity setting **Go off together**, on by default).
+- `media_player.ta_<room>` supports play/pause (forwarded to the source's player), and shows play, pause and skip only when that player supports them.
+- `remote.ta_<room>`: for a source with manual power, `no_remote` reads "<source> power is manual and it has no remote in Home Assistant".
+- Hub parking: a room that is starting keeps the shared hub only if it uses the current activity.
+- **Watch no longer stops the whole house's music.** A grouped music player is unjoined (the group plays on), a group leader with members is left playing (logged "left playing"), and only a lone player is turned off or stopped.
+  - **Music on this receiver** no longer offers Music Assistant's own players: stopping one stops the shared stream in every room. Pick the zone player (e.g. Amp Zone Player) only. The example house lists only those.
+- **Room off covers what the last watch turned on,** even when something else changed the path since (the turntable moving the receiver's input left the Theater Fire TV on). Devices another room or music uses are still kept.
+
 ## 1.4.0 - 2026-11-27
 
 - **SofaBaton hub sync.** A room's hub activity select is set to "Powered Off" when the room is turned off, when music takes it, or when its TV is seen off for 15 seconds. Never while the room is starting, and not when it is already Powered Off, unavailable or unknown.

@@ -577,6 +577,16 @@ class DeviceFlow(ConfigSubentryFlow):
                     players.append(target)
         return list(dict.fromkeys(players))
 
+    def _stream_players(self) -> list[str]:
+        """Music Assistant's own players (and its players for the receivers): turning
+        one off or stopping it stops the shared stream in every room. Only a zone
+        player (e.g. Amp Zone Player) belongs under Music on this receiver."""
+        return sorted(
+            e.entity_id
+            for e in er.async_get(self.hass).entities.values()
+            if e.domain == "media_player" and e.platform == "music_assistant"
+        )
+
     def _apply_music(self, item: dict[str, Any], players: list[str]) -> dict[str, Any]:
         """Replace the music players; keep other users (e.g. a turntable)."""
         old = set(self._music_players(item))
@@ -792,7 +802,11 @@ class DeviceFlow(ConfigSubentryFlow):
                 vol.Schema(
                     {
                         vol.Optional("players"): EntitySelector(
-                            EntitySelectorConfig(domain="media_player", multiple=True)
+                            EntitySelectorConfig(
+                                domain="media_player",
+                                multiple=True,
+                                exclude_entities=self._stream_players(),
+                            )
                         )
                     }
                 ),
@@ -814,7 +828,8 @@ class DeviceFlow(ConfigSubentryFlow):
         if power_suggest:
             suggested["power"] = power_suggest
         if current.get("role") == "processor" and (players := self._music_players(current)):
-            suggested["music"] = {"players": players}
+            streams = set(self._stream_players())
+            suggested["music"] = {"players": [p for p in players if p not in streams]}
         if current.get("role") == "processor" and (sound := self._sound_suggested(current)):
             suggested["sound"] = sound
         room_cfg = current.get("room") or {}
@@ -853,6 +868,7 @@ class ActivityFlow(ConfigSubentryFlow):
             item = {
                 "id": (current or {}).get("id") or slugify(name) or "activity",
                 "name": name,
+                "off_together": bool(user_input.get("off_together", True)),
                 "members": members,
             }
             data = house_dict(self._get_entry())
@@ -897,6 +913,7 @@ class ActivityFlow(ConfigSubentryFlow):
                 vol.Optional("muted", default=[m["room"] for m in members if m.get("mute")]): SelectSelector(
                     SelectSelectorConfig(options=room_options, multiple=True, mode=SelectSelectorMode.LIST)
                 ),
+                vol.Optional("off_together", default=(current or {}).get("off_together", True)): BooleanSelector(),
                 vol.Optional("volume"): section(vol.Schema(volume_fields), {"collapsed": not volume_now}),
             }
         )

@@ -70,8 +70,15 @@ class RoomPlayer(TheaterEntity, MediaPlayerEntity):
             | MediaPlayerEntityFeature.VOLUME_STEP
             | MediaPlayerEntityFeature.VOLUME_MUTE
         )
-        if self._transport_entity():
-            features |= _TRANSPORT
+        if transport := self._transport_entity():
+            state = self.hass.states.get(transport)
+            if state is None:
+                features |= _TRANSPORT
+            else:
+                # Only what the source's player can do (PLAY and PAUSE make play/pause).
+                features |= MediaPlayerEntityFeature(
+                    int(state.attributes.get("supported_features") or 0) & int(_TRANSPORT)
+                )
         return features
 
     @property
@@ -156,6 +163,10 @@ class RoomPlayer(TheaterEntity, MediaPlayerEntity):
 
     async def async_media_pause(self) -> None:
         await self._forward(self._transport_entity(), "media_pause")
+
+    async def async_media_play_pause(self) -> None:
+        # The room is "on", not "playing": let the source's player decide.
+        await self._forward(self._transport_entity(), "media_play_pause")
 
     async def async_media_next_track(self) -> None:
         await self._forward(self._transport_entity(), "media_next_track")

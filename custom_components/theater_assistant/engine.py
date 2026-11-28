@@ -135,6 +135,13 @@ class Engine:
         self._last_known: dict[str, Trace] = {}
         self._listeners: list[Callable[[], None]] = []
         self._music_timers: dict[str, CALLBACK_TYPE] = {}
+        # (room, external user) -> whether it plays now (rooms where music takes the TV off).
+        self._playing: dict[tuple[str, str], bool] = {}
+        # Activities started together: id -> the rooms still on it.
+        self.activities_on: dict[str, set[str]] = {}
+        # Room -> the devices its last watch brought up (the path can change under
+        # it, e.g. a turntable moving the receiver's input; off still covers them).
+        self._last_plan: dict[str, list[str]] = {}
         self._hub_timers: dict[str, CALLBACK_TYPE] = {}
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
@@ -153,6 +160,7 @@ class Engine:
         if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
             for entity_id in entities:
                 mem.remember_state(self.hass.states.get(entity_id))
+        self._playing = self._music_playing()
         self._refresh(fire=False)
 
     async def async_stop(self) -> None:
@@ -185,7 +193,7 @@ class Engine:
                 entities.add(device.volume)
             # Entities named in templates: power state/ready/degraded, external users.
             texts = [device.power.get(k) or "" for k in ("state", "ready", "degraded")]
-            texts += [user["active"] for user in device.external_users]
+            texts += [user[k] for user in device.external_users for k in ("active", "playing")]
             entities.update(u["player"] for u in device.external_users if u.get("player"))
             for text in texts:
                 entities.update(_ENTITY_RE.findall(text))
@@ -209,13 +217,11 @@ class Engine:
     @callback
     def _on_state(self, event: Event) -> None:
         new, old = event.data.get("new_state"), event.data.get("old_state")
-        if (
-            new is not None
-            and new.state in ("playing", "buffering")
-            and (old is None or old.state not in ("playing", "buffering"))
-            and new.entity_id in self.music_players()
-        ):
-            self._music_started(new.entity_id)
+        playing = self._music_playing()
+        for key, now in playing.items():
+            if now and not self._playing.get(key, True):
+                self._music_started(*key)
+        self._playing = playing
         if (
             new is not None
             and new.state not in OFF_STATES
@@ -233,6 +239,7 @@ class Engine:
             old = self._traces.get(room_id)
             new = self.trace(room_id)
             self._traces[room_id] = new
+            self._activity_check(room_id, new)
             if fire and old is not None and old.on and not new.on:
                 self._display_went_off(room_id)
             elif new.on and room_id in self._hub_timers:
@@ -653,18 +660,45 @@ class Engine:
                 state = self.hass.states.get(device.main or "")
                 return state.attributes.get(attribute) if state else None
 
-            if extra["only_if_different"] and current() == value:
-                run.step(device.id, name, "already")
-                continue
+            async def applied() -> bool:
+                # The attribute can lag (songpal only refreshes it on an update), so
+                # ask the integration to read the receiver again before trusting it.
+                if await self._wait(lambda: current() == value, EXTRA_VERIFY_SEC / 2):
+                    return True
+                await self._update_entity(device.main)
+                return await self._wait(lambda: current() == value, EXTRA_VERIFY_SEC / 2)
+
+            if extra["only_if_different"]:
+                await self._update_entity(device.main)
+                if current() == value:
+                    run.step(device.id, name, "already")
+                    continue
             spec = {"action": extra["action"], "data": {extra["field"]: value}}
             if not await self._step(run, device.id, name, self._call(device, spec)):
                 continue
-            # A mode sent while the receiver is still waking may not stick.
-            if current() is not None and not await self._wait(lambda: current() == value, EXTRA_VERIFY_SEC):
-                if await self._step(run, device.id, name, self._call(device, spec)):
-                    run.step(device.id, name, "sent again", value)
+            if current() is None:
+                run.step(device.id, name, "sent", f"{value} (no read-back)")
                 continue
-            run.step(device.id, name, "sent", value)
+            if await applied():
+                run.step(device.id, name, "sent", value)
+                continue
+            # A mode sent while the receiver is still waking may not stick: once more.
+            if not await self._step(run, device.id, name, self._call(device, spec)):
+                continue
+            if await applied():
+                run.step(device.id, name, "sent again", value)
+            else:
+                run.step(device.id, name, "not applied", f"wanted {value}, receiver reports {current()}")
+
+    async def _update_entity(self, entity_id: str | None) -> None:
+        if not entity_id or not self.hass.services.has_service("homeassistant", "update_entity"):
+            return
+        try:
+            await self.hass.services.async_call(
+                "homeassistant", "update_entity", {"entity_id": entity_id}, blocking=True
+            )
+        except Exception as err:  # noqa: BLE001 - only a read-back helper
+            _LOGGER.debug("update_entity %s failed: %r", entity_id, err)
 
     @callback
     def _receiver_came_on(self, entity_id: str) -> None:
@@ -715,11 +749,11 @@ class Engine:
         for other in self.house.rooms.values():
             if other.id == leaving or other.hub_activity_select != hub:
                 continue
+            if other.hub_activities and activity not in other.hub_activities:
+                continue
             if other.id in self.starting:
                 return other.name
             if other.id in self.stopping or not self.trace(other.id).on:
-                continue
-            if other.hub_activities and activity not in other.hub_activities:
                 continue
             return other.name
         return None
@@ -832,6 +866,8 @@ class Engine:
         self._notify()
         before = self.trace(plan.room)
         devices = {d: self.house.devices[d] for d in plan.devices}
+        dropped_plan = [d for d in self._last_plan.get(plan.room, []) if d not in devices]
+        self._last_plan[plan.room] = list(plan.devices)
 
         # 1. Take the room from external users (music, turntable).
         for device in devices.values():
@@ -839,10 +875,18 @@ class Engine:
                 if _is_true(self._render(user["active"], self._vars(device))):
                     name = user.get("player") or user["id"]
                     if user.get("player"):
-                        await self._step(run, device.id, f"take from {name}", self._stop_player(user["player"]))
+                        try:
+                            service = await self._stop_player(user["player"])
+                        except HomeAssistantError as err:
+                            run.step(device.id, f"take from {name}", "left playing", str(err))
+                        except Exception as err:  # noqa: BLE001
+                            run.step(device.id, f"take from {name}", "failed", str(err))
+                        else:
+                            run.step(device.id, f"take from {name}", "sent", service)
                     for spec in user["on_take"]:
                         await self._step(run, device.id, f"take from {name}", self._call(device, spec))
-                    run.step(device.id, f"take from {name}", "sent")
+                    if not user.get("player"):
+                        run.step(device.id, f"take from {name}", "sent")
 
         # 2-4. Power, route and extras, each device as soon as it may.
         on_evt = {d: asyncio.Event() for d in devices}
@@ -882,6 +926,7 @@ class Engine:
 
         # 5. Release what this room no longer uses.
         dropped = [d for d in before.devices if before.on and d not in devices]
+        dropped += [d for d in dropped_plan if d not in dropped]
         if dropped:
             await self._release(dropped, plan.room, run)
 
@@ -899,48 +944,119 @@ class Engine:
         )
         return run
 
-    async def _stop_player(self, entity_id: str) -> None:
-        """Turn a music player off, or stop it if it can't be turned off."""
+    async def _stop_player(self, entity_id: str) -> str:
+        """Take a music player off the receiver without stopping other rooms' music.
+
+        A member of a group is unjoined (the group plays on); a group leader with
+        members is left alone; a lone player is turned off, or stopped if it can't be."""
         state = self.hass.states.get(entity_id)
         features = int(state.attributes.get("supported_features") or 0) if state else 0
-        service = "turn_off" if features & MediaPlayerEntityFeature.TURN_OFF else "media_stop"
+        members = [m for m in (state.attributes.get("group_members") or [] if state else []) if m]
+        grouped = len(members) > 1
+        if grouped and members[0] == entity_id:
+            raise HomeAssistantError(f"leads a group ({', '.join(members[1:])}); left playing")
+        if grouped:
+            if not features & MediaPlayerEntityFeature.GROUPING:
+                raise HomeAssistantError("in a group and can't be unjoined; left playing")
+            service = "unjoin"
+        elif features & MediaPlayerEntityFeature.TURN_OFF:
+            service = "turn_off"
+        else:
+            service = "media_stop"
         await self.hass.services.async_call(
             "media_player", service, target={"entity_id": entity_id}, blocking=True
         )
+        return service
 
     # Music takes the room: the TV side goes off, the receiver stays with the music.
 
-    def music_players(self) -> dict[str, list[str]]:
-        """Player entity -> the rooms whose receiver it plays on (rooms with the setting on)."""
-        players: dict[str, list[str]] = {}
-        for room in self.house.rooms.values():
-            if not room.music_takes_tv_off:
-                continue
-            for user in self.house.devices[room.audio].external_users:
-                if user.get("player"):
-                    players.setdefault(user["player"], []).append(room.id)
-        return players
+    def _music_users(self) -> list[tuple[str, Device, dict[str, Any]]]:
+        """(room, its receiver, external user) for rooms where music takes the TV off."""
+        return [
+            (room.id, self.house.devices[room.audio], user)
+            for room in self.house.rooms.values()
+            if room.music_takes_tv_off and room.audio in self.house.devices
+            for user in self.house.devices[room.audio].external_users
+        ]
+
+    def _user_playing(self, device: Device, user: dict[str, Any]) -> bool:
+        try:
+            return _is_true(self._render(user["playing"], self._vars(device)))
+        except Exception as err:  # noqa: BLE001 - a template that can't render yet
+            _LOGGER.debug("External user %s: %r", user["id"], err)
+            return False
+
+    def _music_playing(self) -> dict[tuple[str, str], bool]:
+        return {
+            (room_id, user["id"]): self._user_playing(device, user)
+            for room_id, device, user in self._music_users()
+        }
 
     @callback
-    def _music_started(self, entity_id: str) -> None:
-        for room_id in self.music_players().get(entity_id, []):
-            if room_id in self._music_timers:
-                continue
-            self._music_timers[room_id] = async_call_later(
-                self.hass,
-                MUSIC_DEBOUNCE_SEC,
-                callback(lambda _now, r=room_id, p=entity_id: self._music_check(r, p)),
-            )
+    def _music_started(self, room_id: str, user_id: str) -> None:
+        if room_id in self._music_timers:
+            return
+        self._music_timers[room_id] = async_call_later(
+            self.hass,
+            MUSIC_DEBOUNCE_SEC,
+            callback(lambda _now, r=room_id, u=user_id: self._music_check(r, u)),
+        )
 
     @callback
-    def _music_check(self, room_id: str, player: str) -> None:
+    def _music_check(self, room_id: str, user_id: str) -> None:
         self._music_timers.pop(room_id, None)
-        state = self.hass.states.get(player)
-        if state is None or state.state not in ("playing", "buffering"):
+        for r, device, user in self._music_users():
+            if r == room_id and user["id"] == user_id:
+                break
+        else:
+            return
+        if not self._user_playing(device, user):
             return  # stopped again
         if room_id in self.starting or room_id in self.stopping or not self.trace(room_id).on:
             return
-        self.hass.async_create_task(self._run_room(room_id, self._taken(room_id, player)))
+        self.hass.async_create_task(
+            self._run_room(room_id, self._taken(room_id, user.get("player") or user["id"]))
+        )
+
+    # Activities: rooms started together, which go off together when music takes one.
+
+    @callback
+    def activity_started(self, activity_id: str, rooms: list[str]) -> None:
+        if len(rooms) > 1:
+            self.activities_on[activity_id] = set(rooms)
+        else:
+            self.activities_on.pop(activity_id, None)
+
+    @callback
+    def _activity_check(self, room_id: str, trace: Trace) -> None:
+        """A member that went off or watches something else leaves its activity."""
+        if room_id in self.starting:
+            return
+        for activity_id, rooms in list(self.activities_on.items()):
+            if room_id not in rooms:
+                continue
+            activity = self.house.activities.get(activity_id)
+            member = next((m for m in (activity.members if activity else []) if m["room"] == room_id), None)
+            if member is None or not trace.on or (trace.source and trace.source != member["source"]):
+                rooms.discard(room_id)
+                if len(rooms) < 2:
+                    del self.activities_on[activity_id]
+
+    def _take_partners(self, room_id: str, run: Run) -> None:
+        """Music took a room started in an activity: its partner rooms go off too."""
+        for activity_id, rooms in list(self.activities_on.items()):
+            activity = self.house.activities.get(activity_id)
+            if room_id not in rooms or activity is None:
+                continue
+            del self.activities_on[activity_id]
+            if not activity.off_together:
+                continue
+            for other in rooms - {room_id}:
+                if other in self.stopping or not self.trace(other).on:
+                    continue
+                self.stopping.add(other)
+                run.step(self.house.rooms[other].display, "activity", "off too", activity.name)
+                self.hass.async_create_task(self.async_room_off(other))
 
     async def _taken(self, room_id: str, player: str) -> Run:
         room = self.house.rooms[room_id]
@@ -950,10 +1066,12 @@ class Engine:
         self.starting.discard(room_id)
         self.stopping.add(room_id)
         self._notify()
+        self._take_partners(room_id, run)
         run.step(room.audio, "release", "kept", f"used by {player}")
         located = [d.id for d in self.house.devices.values() if room.area and d.area == room.area]
+        planned = self._last_plan.pop(room_id, [])
         devices = [
-            d for d in dict.fromkeys([room.display, *trace.devices, *located]) if d != room.audio
+            d for d in dict.fromkeys([room.display, *trace.devices, *planned, *located]) if d != room.audio
         ]
         await self._release(devices, room_id, run)
         await self._park_hub(room_id, run)
@@ -990,6 +1108,8 @@ class Engine:
             return device, remote, ""
         if device.power.get("never_power"):
             why = f"{device.name} is only watched by Home Assistant"
+        elif device.power["controller"] in ("none", "manual", "hand"):
+            why = f"{device.name} power is manual and it has no remote in Home Assistant"
         elif device.power["controller"] != "ha":
             why = f"{device.name} is controlled by {device.power['controller']}, not Home Assistant"
         else:
@@ -1039,7 +1159,8 @@ class Engine:
         located = [
             d.id for d in self.house.devices.values() if room.area and d.area == room.area
         ]
-        devices = list(dict.fromkeys([room.display, *trace.devices, room.audio, *located]))
+        planned = self._last_plan.pop(room_id, [])
+        devices = list(dict.fromkeys([room.display, *trace.devices, *planned, room.audio, *located]))
         await self._release(devices, room_id, run)
         await self._park_hub(room_id, run)
         run.finished = True

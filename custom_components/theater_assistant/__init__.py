@@ -254,6 +254,10 @@ def _register_services(hass: HomeAssistant) -> None:
             return_exceptions=True,
         )
         errors = [str(r) for r in results if isinstance(r, Exception)]
+        engine.activity_started(
+            activity.id,
+            [m["room"] for m, r in zip(activity.members, results) if not isinstance(r, Exception)],
+        )
         if errors:
             raise HomeAssistantError("; ".join(errors))
 

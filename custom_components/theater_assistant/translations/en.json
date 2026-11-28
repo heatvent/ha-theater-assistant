@@ -143,13 +143,17 @@
             "name": "Name",
             "source": "Source",
             "rooms": "Rooms",
-            "muted": "Muted rooms"
+            "muted": "Muted rooms",
+            "off_together": "Go off together"
           },
           "sections": {
             "volume": {
               "name": "Start volume",
               "description": "Optional, per room: the volume its audio starts at (0-100 %). Muted rooms start muted."
             }
+          },
+          "data_description": {
+            "off_together": "When music takes one of these rooms (it turns that room's TV off), the other rooms that are still on this activity go off too."
           }
         },
         "reconfigure": {
@@ -159,13 +163,17 @@
             "name": "Name",
             "source": "Source",
             "rooms": "Rooms",
-            "muted": "Muted rooms"
+            "muted": "Muted rooms",
+            "off_together": "Go off together"
           },
           "sections": {
             "volume": {
               "name": "Start volume",
               "description": "Optional, per room: the volume its audio starts at (0-100 %). Muted rooms start muted."
             }
+          },
+          "data_description": {
+            "off_together": "When music takes one of these rooms (it turns that room's TV off), the other rooms that are still on this activity go off too."
           }
         }
       },

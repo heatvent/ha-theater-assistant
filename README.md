@@ -67,7 +67,7 @@ Click the gear of a device to open its settings, which are a single page:
 - **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
 - **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
 - **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select (see [The SofaBaton hub](#the-sofabaton-hub)).
-- **Sound mode when watching** (receivers only, folded): the sound mode for each input, e.g. "Auto Format Decoding for Movie" on FIRE TV. It's set after the input is chosen, and again when the receiver comes on by itself (a mode sent while it's still waking may not stick), but not while music is playing on it. A mode that doesn't show up within 4 seconds is sent once more.
+- **Sound mode when watching** (receivers only, folded): the sound mode for each input, e.g. "Auto Format Decoding for Movie" on FIRE TV. It's set after the input is chosen, and again when the receiver comes on by itself (a mode sent while it's still waking may not stick), but not while music is playing on it. Home Assistant is asked to read the receiver again before the mode is trusted (songpal's attribute lags). A mode that doesn't show up is sent once more, and the run says **not applied** if it still didn't take (a Sony receiver refuses the Xbox's mode while the Xbox is off).
 - **Music on this receiver** (receivers only, folded): the music players that play through it. See [Sharing with music](#sharing-with-music).
 - **Power** (folded): who turns it on and off, and which entity shows whether it's on:
   - **Home Assistant** (the default);
@@ -86,6 +86,8 @@ Theater Assistant remembers each device's input list whenever it's on. So the se
 ## Multi-room activities
 
 **Add multi-room activity** on the integration page puts the same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. Each room can also have a **start volume** (0–100 %). Start it with `theater_assistant.activity`.
+
+**Go off together** (on by default): when music takes one of the rooms, the others still on the activity go off too. A room that is turned off or switched to another source leaves the activity.
 
 ## The SofaBaton hub
 
@@ -124,7 +126,7 @@ Per room. The room id is the area's id; the `ta_` prefix keeps these apart from 
 
 | Entity | What it does |
 |---|---|
-| `media_player.ta_<room>` | The room as one player. On/off follows the TV. **Source** is what the room is watching right now, worked out from the devices; choosing one watches it. **Turn on** watches the default source, and **turn off** turns the room off. Volume and mute go to the room's receiver (or TV), whose volume and mute it shows; play, pause and skip go to the current source. Attributes: `source_device`, `source_remote` and `audio_entity`, for kiosks. |
+| `media_player.ta_<room>` | The room as one player. On/off follows the TV. **Source** is what the room is watching right now, worked out from the devices; choosing one watches it. **Turn on** watches the default source, and **turn off** turns the room off. Volume and mute go to the room's receiver (or TV), whose volume and mute it shows; play, pause, play/pause and skip go to the current source's player (only those it supports). Attributes: `source_device`, `source_remote` and `audio_entity`, for kiosks. |
 | `sensor.ta_<room>_av_status` | `off`, `starting`, `on`, `degraded` or `stopping`. `degraded` means a step didn't work (e.g. a Blu-ray that came up half-on), or the source being watched reports itself off. Attributes: the source, the path, and the last run step by step. |
 | `remote.ta_<room>` | Keys for whatever the room is watching: `remote.send_command` goes to that source's remote entity (e.g. the Fire TV's or the Blu-ray's). For a source Home Assistant doesn't control (an Xbox on a SofaBaton, a PC it only watches), nothing is sent and the log says why. On/off works like the media player. |
 | `select.ta_<room>_activity` | The room's sources plus Off, for dashboards and remotes. |
@@ -163,11 +165,12 @@ Two rooms turned off at the same time don't keep each other's equipment on. A de
 ## Sharing with music
 
 A receiver can also play music, e.g. from Music Assistant (directly, or through an Amp Zone Player zone). In the receiver's settings, **Music on this receiver** lists the music players that play through it. Then:
-- **Watching TV takes the receiver:** any of those players that is playing is turned off first (or stopped, if it can't be turned off).
-- **Turning the room off** leaves the receiver on while one of them is playing.
-- **Music can take the room back.** In the TV's **Room** settings, tick **Turn the TV off when music takes the audio**. When one of the receiver's music players starts playing while the room is on (and keeps playing for 3 seconds), the TV side turns off: the TV, its sources, and anything else no other room needs. The receiver stays on for the music. If the room has a **SofaBaton hub activity** select, it is set to "Powered Off", so the remote starts cleanly next time. The room's last run shows "taken by <player>".
+- **Pick zone players only** (e.g. the Amp Zone Player zone), not Music Assistant's own players, which the list doesn't offer: stopping one of those stops the shared stream in every room.
+- **Watching TV takes the receiver:** any of those players that is playing, paused, or idle but still joined to a group is taken first. A player in a group is unjoined, so the other rooms keep playing; a group leader with members is left playing; a lone player is turned off (or stopped, if it can't be turned off). So a paused zone can't resume later and take the room back. A lone idle player doesn't count: Music Assistant players sit idle while their receiver is off.
+- **Turning the room off** leaves the receiver on while one of them is playing, paused or grouped.
+- **Music can take the room back.** In the TV's **Room** settings, tick **Turn the TV off when music takes the audio**. When one of the receiver's music players starts playing while the room is on (and keeps playing for 3 seconds), the TV side turns off: the TV, its sources, and anything else no other room needs. The receiver stays on for the music. If the room has a **SofaBaton hub activity** select, it is set to "Powered Off", so the remote starts cleanly next time. The room's last run shows "taken by <player>". A room started with a [multi-room activity](#multi-room-activities) takes its partner rooms off with it (the activity's **Go off together**, on by default).
 
-Other uses of a receiver, such as a turntable on one of its inputs, are written as `external_users` with an `active` template and `on_take` actions (see [examples/house.yaml](examples/house.yaml)).
+Other uses of a receiver, such as a turntable on one of its inputs, are written as `external_users` with an `active` template and `on_take` actions (see [examples/house.yaml](examples/house.yaml)). They take the room the same way when `active` turns true (the turntable switching the receiver to its input), with an optional separate `playing` template.
 
 ## Actions
 
@@ -225,7 +228,7 @@ The settings, by section:
 - **`input_policy`:** `only_if_different`, `retries`, `retry_delay`, `timeout`, `manual` (inputs are set by hand).
 - **`outputs`:** a list of names, or per port `{select, park, name}`. `select` is the matrix entity choosing that output's input.
 - **`extras`:** per-input settings, e.g. a sound mode: `{action, field, attribute, by_input: {port: value}, only_if_different, delay_before}`.
-- **`external_users`:** either `{id, player}` for a music player (in use while playing; taken by turning it off or stopping it), or `{id, active (template), on_take (actions, each may have a condition)}` for anything else.
+- **`external_users`:** either `{id, player}` for a music player (holds the receiver while playing, paused or grouped; takes the room when it starts playing; taken by turning it off or stopping it), or `{id, active (template), playing (template, defaults to active), on_take (actions, each may have a condition)}` for anything else.
 - **`room`** (on a display): `id`, `name`, `sources` (the order shown), `hidden_sources`, `default_source`, `audio`, `not_a_room` (a second screen in the same room), `music_takes_tv_off`, `hub_activity_select`.
 - **`activities`** (top level): `{id, name, members: [{room, source, mute}]}`.
 

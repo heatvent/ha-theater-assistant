@@ -116,6 +116,8 @@ EXTERNAL_USER_SCHEMA = vol.Schema(
         # to play can turn the room's TV side off (room setting).
         vol.Optional("player"): cv.entity_id,
         vol.Optional("active"): cv.string,
+        # When it takes the room (TV side off); defaults to `active`.
+        vol.Optional("playing"): cv.string,
         vol.Optional("on_take", default=list): _ACTIONS,
         vol.Optional("input_unreliable_while_active", default=False): bool,
     }
@@ -196,6 +198,8 @@ ACTIVITY_SCHEMA = vol.Schema(
     {
         vol.Required("id"): _SLUG,
         vol.Required("name"): cv.string,
+        # When music takes one member room, the others go off too.
+        vol.Optional("off_together", default=True): bool,
         vol.Required("members"): [
             vol.Schema(
                 {
@@ -294,6 +298,7 @@ class Activity:
     id: str
     name: str
     members: list[dict[str, Any]]
+    off_together: bool = True
 
 
 @dataclass
@@ -395,11 +400,21 @@ _OFF_LIST = "['off', 'standby', 'unavailable', 'unknown', '']"
 def _external_user(user: dict[str, Any]) -> dict[str, Any]:
     """A music player user gets its `active` template from its player."""
     user = dict(user)
-    if user.get("player") and not user.get("active"):
-        # In use while it plays: an idle or paused player doesn't hold the receiver.
-        user["active"] = "{{ states('%s') in ['playing', 'buffering'] }}" % user["player"]
+    if user.get("player"):
+        # `active` (holding): playing, paused, or idle but still joined to a group; it
+        # is taken on Watch and keeps the receiver on at release. A lone idle player
+        # doesn't hold (Music Assistant players sit idle while their receiver is off).
+        # `playing`: it plays, which is what takes the room (music takes the TV off).
+        p = user["player"]
+        user.setdefault(
+            "active",
+            "{{ states('%s') in ['playing', 'buffering', 'paused'] or (is_state('%s', 'idle') "
+            "and (state_attr('%s', 'group_members') or []) | length > 1) }}" % (p, p, p),
+        )
+        user.setdefault("playing", "{{ states('%s') in ['playing', 'buffering'] }}" % user["player"])
     if not user.get("active"):
         raise ConfigError(f"External user {user['id']!r} needs `player` or `active`")
+    user.setdefault("playing", user["active"])
     return user
 
 
@@ -536,7 +551,7 @@ def parse_config(
         )
 
     activities = {
-        item["id"]: Activity(item["id"], item["name"], list(item["members"]))
+        item["id"]: Activity(item["id"], item["name"], list(item["members"]), item["off_together"])
         for item in data["activities"]
     }
     house = HouseConfig(devices, rooms, activities, warnings=warnings)
