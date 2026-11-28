@@ -23,6 +23,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.template import Template
 
 from .const import (
+    DOMAIN,
     EVENT_ROOM_CHANGED,
     OFF_STATES,
     POLL_INTERVAL,
@@ -135,6 +136,9 @@ class Engine:
         entities = sorted(self._watched_entities())
         if entities:
             self._unsub = async_track_state_change_event(self.hass, entities, self._on_state)
+        if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
+            for entity_id in entities:
+                mem.remember_state(self.hass.states.get(entity_id))
         self._refresh(fire=False)
 
     async def async_stop(self) -> None:
@@ -185,6 +189,8 @@ class Engine:
 
     @callback
     def _on_state(self, event: Event) -> None:
+        if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
+            mem.remember_state(event.data.get("new_state"))
         self._refresh(fire=True)
 
     @callback

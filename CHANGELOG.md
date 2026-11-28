@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.6 - 2026-11-27
+
+- **Adding a device reads it.** Theater Assistant reads the HA device's model, its inputs (a TV's or receiver's input list, a matrix's options) and its outputs (one per matrix output, else one "HDMI out"), and guesses what it is.
+  - A device that is off and has never reported its inputs is turned on to read them, then turned back off.
+  - A second page lets you give inputs and outputs friendly names, or leave an input out.
+- **Inputs are remembered:** each device's input list is kept whenever it is on, so the settings page shows every input even while a TV is off.
+- **Friendly names** appear in every dropdown, e.g. "Living Room Receiver › From matrix (FIRE TV)". A folded "Names" section in the settings renames them.
+- The device's model is saved with it.
+- **README rewritten:** install, adding devices, the settings page, rooms, watch and room off, music, actions, the full config reference, and troubleshooting.
+
 ## 1.1.5 - 2026-11-27
 
 - **Device settings are one page:** name, what it is and room (area), then two sections.

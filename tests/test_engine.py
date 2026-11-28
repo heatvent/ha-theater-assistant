@@ -9,7 +9,7 @@ import voluptuous as vol
 
 from pathlib import Path
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -538,27 +538,6 @@ def _answers(result, **changes) -> dict:
     return answers
 
 
-async def test_add_device_picks_its_entity(hass: HomeAssistant, world: World) -> None:
-    other = MockConfigEntry(domain="demo")
-    other.add_to_hass(hass)
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=other.entry_id, identifiers={("demo", "box")}, name="Game Box"
-    )
-    er.async_get(hass).async_get_or_create(
-        "media_player", "demo", "box_player", device_id=device.id, config_entry=other
-    )
-    result = await hass.config_entries.subentries.async_init(
-        (world.entry.entry_id, "device"), context={"source": "user"}
-    )
-    assert result["type"] == "form"
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"ha_device": device.id, "role": "source", "area": "media_rack"}
-    )
-    assert result["type"] == "create_entry"
-    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "game_box")
-    assert sub.data["entities"]["main"].startswith("media_player.")
-    assert sub.data["ha_device"] == device.id
-
 
 async def test_settings_page_renames(hass: HomeAssistant, world: World) -> None:
     result = await _settings(hass, world.entry, "lr_tv")
@@ -611,3 +590,99 @@ async def test_output_can_be_plugged_in_from_the_matrix(hass: HomeAssistant, wor
 
 
 
+
+
+def _demo_device(hass: HomeAssistant, name: str, entities: list[tuple[str, str]], area: str | None = None):
+    other = MockConfigEntry(domain="demo")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("demo", name)}, name=name,
+        manufacturer="Demo", model=f"{name} model",
+    )
+    if area:
+        dr.async_get(hass).async_update_device(device.id, area_id=area)
+    for domain, object_id in entities:
+        er.async_get(hass).async_get_or_create(
+            domain, "demo", object_id, device_id=device.id, config_entry=other, suggested_object_id=object_id
+        )
+    return device
+
+
+async def _add(hass: HomeAssistant, entry, device_id: str):
+    result = await hass.config_entries.subentries.async_init((entry.entry_id, "device"), context={"source": "user"})
+    return await hass.config_entries.subentries.async_configure(result["flow_id"], {"ha_device": device_id})
+
+
+async def test_add_a_tv_that_is_off_turns_it_on_to_read_it(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    from custom_components.theater_assistant import config_flow
+
+    monkeypatch.setattr(config_flow, "READ_POLL", 0.01)
+    device = _demo_device(hass, "Den TV", [("media_player", "den_tv")])
+    world.set("media_player.den_tv", "off", device_class="tv")
+
+    @callback
+    def on_change(event) -> None:  # the TV reports its inputs once it's on
+        new = event.data["new_state"]
+        if new and new.state == "on" and not new.attributes.get("source_list"):
+            world.set("media_player.den_tv", "on", source_list=["HDMI 1", "HDMI 2"])
+
+    hass.bus.async_listen("state_changed", on_change)
+    result = await _add(hass, world.entry, device.id)
+    if result["type"] == "progress":
+        await hass.async_block_till_done()
+        result = await hass.config_entries.subentries.async_configure(result["flow_id"])
+    assert result["type"] == "form" and result["step_id"] == "ports"
+    assert world.sent("media_player.turn_on", "media_player.den_tv")
+    assert set(_section(result, "inputs")) == {"HDMI 1", "HDMI 2"}
+    assert _section(result, "outputs") == {}  # a TV: inputs only
+    answers = _answers(result)
+    answers["role"] = "display"
+    answers["area"] = "den"
+    answers["inputs"]["HDMI 1"] = "From receiver"
+    answers["inputs"]["HDMI 2"] = ""
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert world.sent("media_player.turn_off", "media_player.den_tv")  # back off again
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "den_tv")
+    assert sub.data["inputs"] == {"hdmi_1": {"source": "HDMI 1", "name": "From receiver"}}
+    assert sub.data["model"] == "Demo Den TV model"
+
+
+async def test_add_a_matrix_finds_its_outputs(hass: HomeAssistant, world: World) -> None:
+    device = _demo_device(
+        hass, "Little Matrix",
+        [("select", "little_output_1_source"), ("select", "little_output_2_source"), ("switch", "little_power")],
+        area="media_rack",
+    )
+    for n in (1, 2):
+        world.set(f"select.little_output_{n}_source", "A", options=["A", "B"])
+    world.set("switch.little_power", "on")
+    result = await _add(hass, world.entry, device.id)
+    assert result["step_id"] == "ports"
+    assert set(_section(result, "inputs")) == {"A", "B"}
+    assert set(_section(result, "outputs")) == {"out_1", "out_2"}
+    answers = _answers(result)
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
+    assert result["type"] == "create_entry"
+    sub = next(s for s in world.entry.subentries.values() if s.data["id"] == "little_matrix")
+    assert sub.data["role"] == "switch"
+    assert sub.data["entities"] == {"power": "switch.little_power"}
+    assert sub.data["outputs"]["out_1"]["select"] == "select.little_output_1_source"
+    assert sub.data["inputs"]["a"] == {"option": "A"}
+
+
+async def test_renaming_an_input_shows_in_the_dropdowns(hass: HomeAssistant, world: World) -> None:
+    result = await _settings(hass, world.entry, "lr_receiver")
+    answers = _answers(result)
+    answers["names"]["Input: FIRE TV"] = "From matrix"
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], answers)
+    assert result["type"] == "abort"
+    result = await _settings(hass, world.entry, "lr_receiver")
+    assert "From matrix (FIRE TV)" in _section(result, "inputs")
+    result = await _settings(hass, world.entry, "matrix")
+    labels = [o["label"] for o in _section(result, "outputs")["out_4"].default and
+              next(v for k, v in result["data_schema"].schema.items() if str(k) == "outputs").schema.schema[
+                  next(k for k in next(v for k, v in result["data_schema"].schema.items() if str(k) == "outputs").schema.schema if str(k) == "out_4")
+              ].config["options"]]
+    assert "Living Room Receiver › From matrix (FIRE TV)" in labels

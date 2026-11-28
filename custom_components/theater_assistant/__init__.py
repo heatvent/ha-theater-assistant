@@ -29,6 +29,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .engine import Engine
+from .memory import async_setup_memory
 from .model import ConfigError, HouseConfig
 from .store import (
     fingerprint,
@@ -47,6 +48,7 @@ type TheaterConfigEntry = ConfigEntry[Engine]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    await async_setup_memory(hass)
     _register_services(hass)
     return True
 

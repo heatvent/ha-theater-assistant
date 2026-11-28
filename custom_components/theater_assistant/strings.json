@@ -20,17 +20,11 @@
       "step": {
         "user": {
           "title": "Add a device",
-          "description": "Pick the Home Assistant device that Theater Assistant should control, and what kind of device it is. Its room comes from its area. Afterwards, open its settings to connect its inputs. {error}",
+          "description": "Pick the Home Assistant device for Theater Assistant to control. It reads the device's model, inputs and outputs next; if the device is off and has never reported its inputs, it is turned on to read them and turned back off afterwards.\n\nFor something Home Assistant can't control (a wall plate, a splitter), leave the device empty and give a name and a room.",
           "data": {
             "ha_device": "Device",
-            "name": "Name",
-            "role": "What it is",
-            "area": "Room (area)"
-          },
-          "data_description": {
-            "ha_device": "Leave empty for something Home Assistant can't control, such as a wall plate or splitter; then give it a name and a room.",
-            "name": "Optional. Defaults to the device's name.",
-            "area": "Optional. Defaults to the device's area."
+            "name": "Name (only without a device)",
+            "area": "Room (only without a device)"
           }
         },
         "reconfigure": {
@@ -56,6 +50,31 @@
             "outputs": {
               "name": "Outputs",
               "description": "For each output, the device input it is plugged into."
+            },
+            "names": {
+              "name": "Names",
+              "description": "Friendly names for this device's inputs and outputs, used in every dropdown."
+            }
+          }
+        },
+        "ports": {
+          "title": "Inputs and outputs",
+          "description": "{about}\n\nGive the inputs and outputs friendly names. Leave an input blank to leave it out. You connect them to other devices in the device's settings.{error}",
+          "data": {
+            "name": "Name",
+            "role": "What it is",
+            "area": "Room (area)"
+          },
+          "data_description": {
+            "area": "Leave empty to use the device's own Home Assistant area."
+          },
+          "sections": {
+            "inputs": {
+              "name": "Inputs",
+              "description": "As the device names them; change the name if you like."
+            },
+            "outputs": {
+              "name": "Outputs"
             }
           }
         }
@@ -68,6 +87,9 @@
       },
       "abort": {
         "reconfigure_successful": "Saved."
+      },
+      "progress": {
+        "read": "Turning on {name} and reading its inputs. This takes up to 40 seconds."
       }
     }
   },

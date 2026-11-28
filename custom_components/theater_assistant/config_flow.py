@@ -1,6 +1,8 @@
 """Config flow: one entry per house; each controlled device is a subentry.
 
-Adding a device: pick the HA device and what kind it is.
+Adding a device: pick the HA device. Theater Assistant reads its model, inputs and
+outputs (turning it on first if it is off and has never reported its inputs), then
+you give its ports friendly names.
 A device's settings are one page: name, what it is, room (HA area), then its
 inputs (each fed by another device's output) and outputs (each plugged into
 another device's input). A cable can be set from either end.
@@ -8,6 +10,7 @@ another device's input). A cable can be set from either end.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -35,11 +38,16 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import slugify
 
 from .const import DOMAIN, ROLE_DISPLAY, ROLES, SUBENTRY_DEVICE
+from .discover import Found, discover, needs_power_on
 from .graph import make_plan
 from .model import ConfigError, HouseConfig, parse_config
+from .memory import memory
 from .store import area_resolvers, house_dict
 
 NOT_CONNECTED = "__none__"
+# Turning a device on to read its inputs: how long to wait, and how often to look.
+READ_TIMEOUT = 40
+READ_POLL = 1.0
 ROLE_LABELS = {
     "display": "TV or projector (display)",
     "processor": "Receiver or soundbar",
@@ -100,69 +108,39 @@ class DeviceFlow(ConfigSubentryFlow):
         _area_of, area_name = area_resolvers(self.hass)
         return area_name(area_id) or area_id
 
-    def _entities_of(self, device_id: str) -> dict[str, str]:
-        """The HA device's main entity (and remote, if any)."""
-        entries = er.async_entries_for_device(er.async_get(self.hass), device_id)
-        by_domain: dict[str, list[str]] = {}
-        for entry in entries:
-            if entry.disabled_by is None:
-                by_domain.setdefault(entry.domain, []).append(entry.entity_id)
-        entities: dict[str, str] = {}
-        for domain in _MAIN_DOMAINS:
-            if by_domain.get(domain):
-                entities["main"] = sorted(by_domain[domain])[0]
-                break
-        if by_domain.get("remote"):
-            entities["remote"] = sorted(by_domain["remote"])[0]
-        return entities
+    # Add: pick the device, read it (turning it on if needed), then name its ports
 
-    # Add
+    _found: Found | None = None
+    _turned_on: bool = False
+    _read_task: asyncio.Task | None = None
+    _label: dict[str, Any] | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         errors: dict[str, str] = {}
-        placeholders = {"error": ""}
         if user_input is not None:
             device_id = user_input.get("ha_device")
             name = (user_input.get("name") or "").strip()
-            device = dr.async_get(self.hass).async_get(device_id) if device_id else None
-            if device is None and not name:
+            if device_id:
+                self._found = discover(self.hass, device_id)
+                if self._found is None:
+                    errors["ha_device"] = "no_entities"
+                elif not self._found.main:
+                    errors["ha_device"] = "no_entities"
+                elif needs_power_on(self.hass, self._found):
+                    return await self.async_step_read()
+                else:
+                    return await self.async_step_ports()
+            elif not name:
                 errors["base"] = "need_device_or_name"
-            elif device is None and not user_input.get("area"):
+            elif not user_input.get("area"):
                 errors["area"] = "need_area"
             else:
-                name = name or device.name_by_user or device.name or "Device"
-                items = self._house_items()
-                taken = {i.get("id") for i in items}
-                base = slugify(name) or "device"
-                item_id, n = base, 2
-                while item_id in taken:
-                    item_id, n = f"{base}_{n}", n + 1
-                item: dict[str, Any] = {"id": item_id, "name": name, "role": user_input["role"]}
-                if device is not None:
-                    item["ha_device"] = device.id
-                    item["entities"] = self._entities_of(device.id)
-                    if not item["entities"]:
-                        errors["ha_device"] = "no_entities"
-                else:
-                    item["label"] = True
-                    item["power"] = {"never_power": True}
-                if user_input.get("area"):
-                    item["area"] = user_input["area"]
-                if not errors:
-                    try:
-                        self._check([*items, item])
-                    except ConfigError as err:
-                        errors["base"] = "invalid"
-                        placeholders["error"] = str(err)
-                    else:
-                        return self.async_create_entry(
-                            title=name, data=item, unique_id=f"device_{item_id}"
-                        )
+                self._label = {"name": name, "area": user_input["area"]}
+                return await self.async_step_ports()
         schema = vol.Schema(
             {
                 vol.Optional("ha_device"): DeviceSelector(DeviceSelectorConfig()),
                 vol.Optional("name"): TextSelector(),
-                vol.Required("role", default="source"): _role_selector(),
                 vol.Optional("area"): AreaSelector(),
             }
         )
@@ -170,10 +148,165 @@ class DeviceFlow(ConfigSubentryFlow):
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
             errors=errors,
+        )
+
+    async def _async_read(self) -> None:
+        """Turn the device on and wait until it reports its inputs."""
+        found = self._found
+        assert found is not None and found.main
+        await self.hass.services.async_call(
+            "media_player", "turn_on", target={"entity_id": found.main}, blocking=True
+        )
+        self._turned_on = True
+        for _ in range(int(READ_TIMEOUT / READ_POLL)):
+            state = self.hass.states.get(found.main)
+            sources = state.attributes.get("source_list") if state else None
+            if sources:
+                memory(self.hass).remember(found.main, sources)
+                return
+            await asyncio.sleep(READ_POLL)
+
+    async def async_step_read(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        if self._read_task is None:
+            self._read_task = self.hass.async_create_task(self._async_read())
+        if not self._read_task.done():
+            return self.async_show_progress(
+                step_id="read",
+                progress_action="read",
+                progress_task=self._read_task,
+                description_placeholders={"name": self._found.name if self._found else ""},
+            )
+        return self.async_show_progress_done(next_step_id="ports")
+
+    async def _async_turn_back_off(self) -> None:
+        if self._turned_on and self._found and self._found.main:
+            await self.hass.services.async_call(
+                "media_player", "turn_off", target={"entity_id": self._found.main}, blocking=False
+            )
+            self._turned_on = False
+
+    async def async_step_ports(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        found = self._found
+        if found is not None and self._turned_on:
+            # Read again: the device has reported its inputs by now.
+            refreshed = discover(self.hass, found.ha_device_id) or found
+            found.inputs = refreshed.inputs or found.inputs
+        errors: dict[str, str] = {}
+        placeholders = {"error": "", "about": self._about(found)}
+        # Only this form's answers count (HA may pass on an earlier step's input).
+        if user_input is not None and "role" in user_input:
+            item = self._new_item(user_input)
+            try:
+                self._check([*self._house_items(), item])
+            except ConfigError as err:
+                errors["base"] = "invalid"
+                placeholders["error"] = str(err)
+            else:
+                await self._async_turn_back_off()
+                return self.async_create_entry(
+                    title=item["name"], data=item, unique_id=f"device_{item['id']}"
+                )
+        name = found.name if found else (self._label or {}).get("name", "")
+        role = found.role if found else "source"
+        schema: dict[Any, Any] = {
+            vol.Required("name", default=name): TextSelector(),
+            vol.Required("role", default=role): _role_selector(),
+            vol.Optional("area"): AreaSelector(),
+        }
+        inputs = found.inputs if found else []
+        outputs = found.outputs if found else {"out": {"name": "HDMI out"}}
+        if inputs:
+            schema[vol.Required("inputs")] = section(
+                vol.Schema({vol.Optional(n, default=n): TextSelector() for n in inputs}),
+                {"collapsed": False},
+            )
+        if outputs:
+            schema[vol.Required("outputs")] = section(
+                vol.Schema(
+                    {
+                        vol.Optional(port, default=spec.get("name") or port): TextSelector()
+                        for port, spec in outputs.items()
+                    }
+                ),
+                {"collapsed": False},
+            )
+        area = found.area if found else (self._label or {}).get("area")
+        return self.async_show_form(
+            step_id="ports",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(schema), {"area": area} if area else {}
+            ),
+            errors=errors,
             description_placeholders=placeholders,
         )
 
-    # Settings
+    @staticmethod
+    def _about(found: Found | None) -> str:
+        if found is None:
+            return "A device Home Assistant can't control: it is only used to trace the wiring."
+        model = " ".join(p for p in (found.manufacturer, found.model) if p)
+        parts = [model] if model else []
+        parts.append(f"{len(found.inputs)} inputs" if found.inputs else "no inputs reported")
+        parts.append(f"{len(found.outputs)} outputs" if found.outputs else "no outputs")
+        return " · ".join(parts)
+
+    def _new_item(self, user_input: dict[str, Any]) -> dict[str, Any]:
+        found = self._found
+        name = (user_input.get("name") or "").strip() or (found.name if found else "Device")
+        taken = {i.get("id") for i in self._house_items()}
+        base = slugify(name) or "device"
+        item_id, n = base, 2
+        while item_id in taken:
+            item_id, n = f"{base}_{n}", n + 1
+        item: dict[str, Any] = {"id": item_id, "name": name, "role": user_input["role"]}
+        if user_input.get("area"):
+            item["area"] = user_input["area"]
+        if found is None:
+            item["label"] = True
+            item["power"] = {"never_power": True}
+            item["outputs"] = {"out": {"name": (user_input.get("outputs") or {}).get("out") or "HDMI out"}}
+            return item
+        item["ha_device"] = found.ha_device_id
+        item["entities"] = dict(found.entities)
+        if found.model:
+            item["model"] = " ".join(p for p in (found.manufacturer, found.model) if p)
+        names_in = user_input.get("inputs") or {}
+        inputs: dict[str, dict[str, Any]] = {}
+        for source in found.inputs:
+            friendly = (names_in.get(source) or "").strip()
+            if not friendly:
+                continue  # left blank: not used
+            port = slugify(source) or "input"
+            while port in inputs:
+                port += "_x"
+            spec: dict[str, Any] = {"option": source} if found.matrix else {"source": source}
+            if friendly != source:
+                spec["name"] = friendly
+            inputs[port] = spec
+        if inputs:
+            item["inputs"] = inputs
+        names_out = user_input.get("outputs") or {}
+        outputs: dict[str, dict[str, Any]] = {}
+        for port, spec in found.outputs.items():
+            out = {k: v for k, v in spec.items() if k == "select"}
+            out["name"] = (names_out.get(port) or "").strip() or spec.get("name") or port
+            outputs[port] = out
+        if outputs:
+            item["outputs"] = outputs
+        elif user_input["role"] == ROLE_DISPLAY:
+            item["outputs"] = []
+        return item
+
+    @callback
+    def async_remove(self) -> None:
+        """The dialog was closed before saving: turn the device back off."""
+        if self._turned_on and self._found and self._found.main:
+            self.hass.async_create_task(
+                self.hass.services.async_call(
+                    "media_player", "turn_off", target={"entity_id": self._found.main}
+                )
+            )
+            self._turned_on = False
 
     # Settings: one page with name, room, inputs and outputs
 
@@ -223,7 +356,15 @@ class DeviceFlow(ConfigSubentryFlow):
         state = self.hass.states.get(main) if main else None
         if state is not None and state.domain == "media_player":
             names.extend(state.attributes.get("source_list") or [])
+        if main and not names:
+            names.extend(memory(self.hass).get(main))  # seen while it was on
         return [n for n in dict.fromkeys(names) if n]
+
+    @staticmethod
+    def _display(item: dict[str, Any], name: str, port: str | None) -> str:
+        """An input as shown: its friendly name, with the device's own name if different."""
+        friendly = ((item.get("inputs") or {}).get(port or "") or {}).get("name")
+        return f"{friendly} ({name})" if friendly and friendly != name else name
 
     def _input_labels(self, item: dict[str, Any]) -> dict[str, str | None]:
         """A device's inputs as it names them -> the configured port for each (or None)."""
@@ -241,7 +382,11 @@ class DeviceFlow(ConfigSubentryFlow):
 
     def _port_label(self, item: dict[str, Any], port: str) -> str:
         ports = self._output_ports(item)
-        return item["name"] if len(ports) == 1 else f"{item['name']} › {port.replace('_', ' ')}"
+        outputs = item.get("outputs")
+        friendly = (outputs.get(port) or {}).get("name") if isinstance(outputs, dict) else None
+        if len(ports) == 1 and not friendly:
+            return item["name"]
+        return f"{item['name']} › {friendly or port.replace('_', ' ')}"
 
     @staticmethod
     def _link_value(item: dict[str, Any], port: str, ports: list[str]) -> str:
@@ -267,6 +412,43 @@ class DeviceFlow(ConfigSubentryFlow):
                 inputs[port] = {"option": label} if DeviceFlow._is_matrix(item) else {"source": label}
             inputs[port]["from"] = feed
         return {**item, "inputs": inputs}
+
+    @staticmethod
+    def _name_fields(item: dict[str, Any], own_ports: list[str]) -> dict[Any, Any]:
+        """One text field per connected input and per output, holding its friendly name."""
+        fields: dict[Any, Any] = {}
+        for port, spec in (item.get("inputs") or {}).items():
+            own = spec.get("source") or spec.get("option") or port
+            fields[vol.Optional(f"Input: {own}", default=spec.get("name") or own)] = TextSelector()
+        outputs = item.get("outputs")
+        for port in own_ports:
+            spec = outputs.get(port) if isinstance(outputs, dict) else None
+            default = (spec or {}).get("name") or ("HDMI out" if port == "out" else port.replace("_", " "))
+            fields[vol.Optional(f"Output: {port}", default=default)] = TextSelector()
+        return fields
+
+    @staticmethod
+    def _apply_names(item: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+        inputs = {p: dict(spec) for p, spec in (item.get("inputs") or {}).items()}
+        for port, spec in inputs.items():
+            own = spec.get("source") or spec.get("option") or port
+            new = (names.get(f"Input: {own}") or "").strip()
+            if new and new != own:
+                spec["name"] = new
+            else:
+                spec.pop("name", None)
+        outputs = item.get("outputs") or ["out"]
+        if not isinstance(outputs, dict):
+            outputs = {port: {} for port in outputs}
+        outputs = {p: dict(spec or {}) for p, spec in outputs.items()}
+        for port, spec in outputs.items():
+            new = (names.get(f"Output: {port}") or "").strip()
+            if new:
+                spec["name"] = new
+        result = {**item, "inputs": inputs}
+        if item.get("role") != ROLE_DISPLAY:
+            result["outputs"] = outputs
+        return result
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -298,7 +480,8 @@ class DeviceFlow(ConfigSubentryFlow):
             for label, port in self._input_labels(other).items():
                 value = f"{other['id']}|{label}"
                 input_targets[value] = (other["id"], label, port)
-                input_choices.append(SelectOptionDict(value=value, label=f"{other['name']} › {label}"))
+                shown = self._display(other, label, port)
+                input_choices.append(SelectOptionDict(value=value, label=f"{other['name']} › {shown}"))
 
         def output_target(port: str) -> str:
             """The input this output is plugged into now."""
@@ -332,10 +515,13 @@ class DeviceFlow(ConfigSubentryFlow):
                 item.pop("area", None)
             ins = user_input.get("inputs") or {}
             for label, port in input_labels.items():
-                item = self._set_input(item, label, port, ins.get(label, NOT_CONNECTED))
+                shown = self._display(current, label, port)
+                item = self._set_input(item, label, port, ins.get(shown, NOT_CONNECTED))
             extra = (ins.get("add_input") or "").strip()
             if extra:
                 item = self._set_input(item, extra, None, ins.get("add_input_from", NOT_CONNECTED))
+            names = user_input.get("names") or {}
+            item = self._apply_names(item, names)
             changed = {own_id: item}
             outs = user_input.get("outputs") or {}
             for port in own_ports:
@@ -371,7 +557,8 @@ class DeviceFlow(ConfigSubentryFlow):
         input_fields: dict[Any, Any] = {}
         for label, port in input_labels.items():
             feed = ((current.get("inputs") or {}).get(port or "") or {}).get("from") or NOT_CONNECTED
-            input_fields[vol.Required(label, default=feed)] = self._select(output_choices)
+            shown = self._display(current, label, port)
+            input_fields[vol.Required(shown, default=feed)] = self._select(output_choices)
         input_fields[vol.Optional("add_input")] = TextSelector()
         input_fields[vol.Optional("add_input_from", default=NOT_CONNECTED)] = self._select(output_choices)
         output_fields: dict[Any, Any] = {
@@ -387,6 +574,9 @@ class DeviceFlow(ConfigSubentryFlow):
             schema[vol.Required("inputs")] = section(vol.Schema(input_fields), {"collapsed": False})
         if output_fields:
             schema[vol.Required("outputs")] = section(vol.Schema(output_fields), {"collapsed": False})
+        name_fields = self._name_fields(current, own_ports)
+        if name_fields:
+            schema[vol.Required("names")] = section(vol.Schema(name_fields), {"collapsed": True})
         suggested = {"area": current.get("area")} if current.get("area") else {}
         return self.async_show_form(
             step_id="reconfigure",

@@ -90,7 +90,11 @@ INPUT_SCHEMA = vol.Schema(
 )
 
 OUTPUT_SCHEMA = vol.Schema(
-    {vol.Optional("select"): cv.string, vol.Optional("park"): cv.string}
+    {
+        vol.Optional("select"): cv.string,
+        vol.Optional("park"): cv.string,
+        vol.Optional("name"): cv.string,  # friendly name
+    }
 )
 
 EXTRA_SCHEMA = vol.Schema(
@@ -160,6 +164,7 @@ DEVICE_SCHEMA = vol.Schema(
         vol.Optional("external_users", default=list): [EXTERNAL_USER_SCHEMA],
         vol.Optional("area"): cv.string,
         vol.Optional("ha_device"): cv.string,
+        vol.Optional("model"): cv.string,
         vol.Optional("label", default=False): bool,
         vol.Optional("room"): ROOM_OVERRIDE_SCHEMA,
     }

@@ -1,106 +1,205 @@
 # Theater Assistant
 
-A Home Assistant integration that runs the TVs in a house the way a Control4 system does. You describe the rooms, the AV equipment and the cables between them. Then you say "watch the Blu-ray in the Living Room": Theater Assistant works out the path, powers on what is needed, sets every input and checks it. When a room turns off, it turns off what no other room, and no music zone, is still using.
+A Home Assistant integration that runs the TVs in a house the way a Control4 system does.
 
-It controls equipment through the integrations you already have (Sony TVs and receivers, Fire TV, an HDMI matrix, a Blu-ray player and so on). Model-specific behaviour stays in those integrations. Theater Assistant only has generic settings: delays, power order, read-back, and "don't send it again".
+You tell it which devices it controls, which room each one is in, and how they are cabled together. Then you say "watch the Blu-ray in the Living Room" (from a dashboard, a remote, voice or an automation), and it:
+- works out the path from the Blu-ray to the Living Room TV;
+- turns on whatever is needed, in the right order;
+- sets every input on the way and checks it took.
 
-## Ideas
+When a room turns off, it turns off everything in that room, plus anything elsewhere that no other room (and no music zone) is still using.
 
-- **Cables, not scripts.** Each device lists its inputs and what feeds them (`from:`). Paths are found from the room's display back to the source, with the fewest switch points.
-- **Shared equipment.** A Fire TV, a Blu-ray or a matrix used by several rooms stays on while any room's path goes through it. A room whose Off is running counts as not using anything, so two rooms turning off together don't keep each other's equipment on.
-- **State from the devices.** Nothing about use is stored. Each room is traced from what the devices report: the TV's input, then the receiver's, then the matrix output, back to a source. So the Control4 remote, the TV remote and the SofaBaton can all be used, and the next Off still does the right thing. After a restart, the state is simply read again.
-- **Music.** A receiver also used by a music zone or a turntable declares it under `external_users`. Watching TV takes the receiver; turning the room off leaves it on for the music.
+It controls the equipment through the integrations you already have: Sony Bravia TVs, Sony receivers (Songpal), Fire TV, an HDMI matrix, a Blu-ray player, and so on. Theater Assistant has no model-specific code. It reads what those integrations report, and uses their actions.
 
-## What it adds
+- [Install](#install)
+- [Set up: add your devices](#set-up-add-your-devices)
+- [Device settings](#device-settings)
+- [Rooms](#rooms)
+- [What it adds to Home Assistant](#what-it-adds-to-home-assistant)
+- [How a watch works](#how-a-watch-works)
+- [How room off works](#how-room-off-works)
+- [Sharing with music](#sharing-with-music)
+- [Actions](#actions)
+- [Advanced: config reference and import](#advanced-config-reference-and-import)
+- [Troubleshooting](#troubleshooting)
+- [Not yet](#not-yet)
 
-Per room (with the `ta_` prefix during a move from scripts):
+## Install
 
-| Entity | What |
-|---|---|
-| `media_player.ta_<room>` | On/off from the display. `source_list` = the room's sources, `source` = traced. Select source = watch, turn on = default source, turn off = room off. Volume and mute go to the room's audio device; play/pause/next to the current source. |
-| `sensor.ta_<room>_av_status` | off / starting / on / degraded / stopping. Attributes: source, path, and the last run step by step. |
-| `select.ta_<room>_activity` | The room's sources plus Off. |
-| `sensor.theater_assistant_devices` | Per device: on, the rooms using it, external users, degraded. |
+1. In Home Assistant, open the **Marketplace** (HACS) and add `https://github.com/heatvent/ha-theater-assistant` as a custom repository of type **Integration**.
+2. Install **Theater Assistant**, then restart Home Assistant.
+3. Go to **Settings › Devices & services › Add integration › Theater Assistant**. There is one Theater Assistant per house.
 
-Actions: `theater_assistant.watch` (room, source, mute), `room_off`, `activity` (multi-room), `all_off`, `release` (device), `plan` (dry run, returns the plan), `import_config`.
+## Set up: add your devices
 
-The event `theater_assistant_room_changed` (room, from, to, source) fires whenever a room turns on, off or changes source, whoever did it.
+The Theater Assistant page is a list of the devices it controls, one entry each. Add each piece of AV equipment with **Add device**:
 
-## A watch, step by step
+1. **Pick the Home Assistant device**, e.g. your Sony TV, receiver, Fire TV, Blu-ray or HDMI matrix. Theater Assistant reads what Home Assistant knows about it:
+   - the **model** (e.g. Sony XR-65A80J);
+   - its **inputs**: a TV's or receiver's input list (HDMI 1–4, FIRE TV, XBOX…), or a matrix's input names;
+   - its **outputs**: one per output for a matrix; one "HDMI out" for everything else (integrations don't report outputs);
+   - **what it is**: a TV (display), a receiver (processor), a matrix (switch) or a source.
 
-1. **Take the room.** End any external user of its devices (e.g. turn off the room's music zone).
-2. **Power and route.** Every device on the path powers on if it is off, waits until it is ready (`ready` template, up to `warmup` seconds), then waits its `settle` time. Then each switch point gets its input as soon as it can:
-   - the input is read back first (`input_readback`, or the entity's `source` attribute);
-   - it is sent only if different (`only_if_different`);
-   - it is checked and retried (`retries`, `retry_delay`).
-3. **Extras.** Per-input settings, such as the receiver's sound mode.
-4. **Ordering rules.**
-   - `cec_order: sink_input_first` on an input: the downstream device must be on and on this input before the upstream device powers on.
-   - `wake: last` on a device: woken after the room's display, plus `wake_delay`.
-5. **Release** what the room used before and no longer needs.
+   A Sony TV reports its inputs only while it's on. If the device is off and Theater Assistant has never seen its inputs, it **turns it on, reads them, and turns it back off**. This takes up to 40 seconds.
+2. **Name the inputs and outputs.** Each one starts with the device's own name for it. Change it to something meaningful ("HDMI 3 (eARC/ARC)" → "From receiver"), or leave an input blank to skip it. Check **What it is**, and the room if it isn't right.
+3. **Connect it** in the device's settings (below).
 
-A failed step is logged and the run carries on; the room then shows `degraded`.
+For something Home Assistant can't control (a wall plate, a passive splitter), add it without a device: give it a name and a room. Theater Assistant then only uses it to trace the wiring.
+
+What the common integrations report:
+
+| Device | Model | Inputs | Outputs |
+|---|---|---|---|
+| Sony Bravia TV | yes | yes, while the TV is on | none (a TV is an endpoint) |
+| Sony receiver (Songpal) | yes | yes, also while off | one "HDMI out" assumed |
+| gofanco HDMI matrix | yes | yes (each output's input choices) | one per output |
+| Fire TV, Blu-ray, game console, PC | yes | none | one "HDMI out" assumed |
+
+## Device settings
+
+Click the gear of a device to open its settings, which are a single page:
+
+- **Name**, **What it is**, and **Room (area)**. The room is the device's Home Assistant area unless you pick another.
+- For a TV: what its room can watch, and the path for each source, e.g. "Blu-ray: Blu-ray → HDMI Matrix → Living Room Receiver → Living Room TV".
+- **Inputs:** one dropdown per input, listing every other device's outputs, plus "Not connected". Pick what is plugged into it.
+- **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
+- **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
+
+A cable can be set from either end. Setting the matrix's "out 1" to "Bar TV › HDMI 3" is the same as setting the Bar TV's "HDMI 3" to "HDMI Matrix › out 1", and the other device is updated to match. A TV is an endpoint, so it only has inputs.
+
+Every save is checked against the whole house, and the page says what's wrong if it isn't usable, e.g. one output plugged into two inputs.
+
+Theater Assistant remembers each device's input list whenever it's on. So the settings page shows every input even while the TV is off, once the TV has been on.
 
 ## Rooms
 
-A room is an HA area that has a display in it. Nothing else is set up for it:
+You don't set up rooms. **A room is a Home Assistant area with a display (TV or projector) in it.**
+- **Its sources** are everything the wiring can reach from that display.
+- **Its sound** comes from the receiver feeding the display, or from the display itself if no receiver is in the way (e.g. a bar TV on its own speakers).
+- **Areas without a display** (e.g. a media closet) hold shared equipment but aren't rooms.
 
-- **Audio** is the nearest receiver feeding the display, or the display itself (a TV on its own speakers).
-- **Sources** are every source the wiring can reach.
-- Overrides go on the display, under `room:` (`id`, `default_source`, `sources`, `hidden_sources`, `audio`, `not_a_room`).
-- An area with no display, such as a media closet, holds shared equipment but is not a room.
-- The room's entities sit under its display on the integration page.
+So put each device in the right Home Assistant area: TVs and receivers in their rooms, shared equipment (matrix, streamers, Blu-ray) in the closet where it sits.
 
-## Room off (the Control4 rule)
+## What it adds to Home Assistant
 
-Turning a room off turns off every device located in the room, plus every device elsewhere on the room's path that no other room is using. Displays go first, then processors, sources, and switches last. A device stays on while:
-- another room's path uses it;
-- an external user is active (a receiver kept on for music);
-- it is `never_power` or `always_on`.
+Per room. The room id is the area's id; the `ta_` prefix keeps these apart from anything they replace.
 
-A device with `busy` states (e.g. a Blu-ray "starting") waits them out in the background, so the room's TV Off isn't held up, and never gets a second power command meanwhile. `unroute_on_release` moves every matrix output still on that source to the output's `park` input.
+| Entity | What it does |
+|---|---|
+| `media_player.ta_<room>` | The room as one player. On/off follows the TV. **Source** is what the room is watching right now, worked out from the devices; choosing one watches it. **Turn on** watches the default source, and **turn off** turns the room off. Volume and mute go to the room's receiver (or TV); play, pause and skip go to the current source. |
+| `sensor.ta_<room>_av_status` | `off`, `starting`, `on`, `degraded` or `stopping`. `degraded` means a step didn't work (e.g. a Blu-ray that came up half-on), or the source being watched reports itself off. Attributes: the source, the path, and the last run step by step. |
+| `select.ta_<room>_activity` | The room's sources plus Off, for dashboards and remotes. |
 
-## Config
+House-wide:
+- `sensor.theater_assistant_devices`: how many devices are in use. Its attributes show, per device, whether it's on and which rooms or music zones are using it.
+- The event `theater_assistant_room_changed` (room, from, to, source) fires whenever a room turns on, turns off or changes source, whoever did it (Theater Assistant, a TV remote, Control4, a SofaBaton). Use it to dim lights.
 
-The integration page is a list of devices, one entry each. Each device says which room (HA area) it is in and what feeds its inputs. See [examples/house.yaml](examples/house.yaml) for a whole house: three rooms, a media closet, two receivers, an HDMI matrix, two Fire TVs, a Blu-ray, an Xbox and a PC.
+**State comes from the devices.** Theater Assistant never stores who is using what. It traces each room from the devices: the TV's input, then the receiver's, then the matrix output, back to a source. So the TV remote, Control4 or a SofaBaton can be used freely, and after a Home Assistant restart the state is simply read again. A TV that reports no input for a moment (starting up, home screen) keeps its room's last known path.
+
+## How a watch works
+
+When you pick a source for a room:
+
+1. **Take the room:** music playing on the room's receiver is stopped (see [Sharing with music](#sharing-with-music)).
+2. **Power and inputs:** every device on the path is turned on if it's off. Each waits until it's ready (a TV until it reports its inputs), then each switch point gets its input:
+   - the current input is read back first, and only changed if it's different. Some receivers open a menu when the current input is selected again;
+   - after a change, the input is read back again, and retried if it didn't take.
+3. **Extras:** per-input settings, such as the receiver's sound mode.
+4. **Order:** devices power up in parallel, except where an ordering rule applies, e.g. "the TV on HDMI 3 before the receiver powers on", or "wake the Blu-ray last".
+5. **Release:** devices the room was using before and no longer needs are turned off, unless another room or a music zone is using them.
+
+A step that fails is logged, the rest carries on, and the room shows `degraded`.
+
+## How room off works
+
+Like Control4: turning a room off turns off **every device located in the room**, plus every device elsewhere on its path that **no other room is using**. Displays go first, then receivers, sources, and the matrix last.
+
+A device stays on while:
+- another room is using it, e.g. a Fire TV watched in two rooms;
+- a music zone or turntable is using it, e.g. a receiver;
+- it is set to never be powered (e.g. a PC) or always on.
+
+Two rooms turned off at the same time don't keep each other's equipment on. A device that refuses commands for a while (a Blu-ray still starting) is turned off in the background as soon as it can be, without holding up the room's TV.
+
+## Sharing with music
+
+A receiver can also be a music zone, e.g. through Music Assistant and Amp Zone Player. Declare that on the receiver as an **external user**, with a template saying when it's active and the actions that end it. Then:
+- watching TV in that room ends the music first;
+- turning the room off leaves the receiver on while music is playing on it.
+
+See `external_users` in [examples/house.yaml](examples/house.yaml).
+
+## Actions
+
+| Action | What it does |
+|---|---|
+| `theater_assistant.watch` | `room`, `source` (ids or names), optional `mute`. Watch a source in a room. |
+| `theater_assistant.room_off` | `room`. Turn a room off, as described above. |
+| `theater_assistant.activity` | `activity`. Start a multi-room activity, e.g. the same Fire TV in two rooms with one muted. |
+| `theater_assistant.all_off` | Turn every room off. |
+| `theater_assistant.plan` | `room`, `source`. A dry run: returns the path and the inputs it would set, and does nothing. |
+| `theater_assistant.release` | `device`. Turn one device off if nothing uses it (for troubleshooting). |
+| `theater_assistant.import_config` | `yaml` or `config`. Replace the whole setup from a file; see below. |
+
+## Advanced: config reference and import
+
+Everything the screens set, plus fine-tuning (timings, read-back, ordering rules), can be written as YAML and imported with `theater_assistant.import_config`. This is the quickest way to set up a whole house, or to restore one. **Diagnostics** (on the integration page) downloads the current setup in the same form.
+
+The import is checked first, and nothing changes if it isn't usable. Devices that already exist are updated in place. A full example, for a house with three rooms, a media closet, two receivers, an HDMI matrix, two Fire TVs, a Blu-ray, an Xbox and a PC, is in [examples/house.yaml](examples/house.yaml).
 
 ```yaml
 devices:
   - id: lr_tv
     name: Living Room TV
-    role: display               # source | switch | processor | display
-    area: living_room           # defaults to the HA device's area
-    room: {id: living_room, default_source: lr_fire_tv}
+    role: display                 # display | processor | switch | source
+    area: living_room             # optional: defaults to the HA device's area
     entities: {main: media_player.sony_xr_65a80j}
+    room: {id: living_room, default_source: lr_fire_tv}   # room settings, displays only
+    power:
+      warmup: 25                  # seconds to wait for it to be ready
+      ready: "{{ state_attr(main, 'source_list') is not none }}"
     inputs:
-      hdmi_3: {source: HDMI 3, match: contains, from: lr_receiver}
-  - id: lr_receiver
-    name: Living Room Receiver
-    role: processor
-    area: living_room
-    entities: {main: media_player.living_room_receiver}
-    inputs:
-      fire_tv: {source: FIRE TV, readback: "extInput:mediaBox", from: matrix.out_4}
+      hdmi_3:
+        source: HDMI 3            # the device's name for the input
+        match: contains           # "HDMI 3 (eARC/ARC)" also matches
+        name: From receiver       # friendly name
+        from: lr_receiver         # what is plugged in: device, or device.output
+        cec_order: sink_input_first   # TV on this input before the receiver powers on
 ```
 
-Power can also be written per function: `power: {control: {by: ha | none}, monitor: {by: ha, entity: binary_sensor.x} | {by: assumed}}`. A device HA never powers can still be watched (`never_power` with a monitor). `input: {control: {by: none}}` makes input selection a manual step.
+The settings, by section:
 
-Import it all at once with `theater_assistant.import_config` (field `yaml`). 1.0 files with a `rooms:` list still import; each room moves onto its display. The config is checked first, and nothing changes if it isn't usable:
+- **Device:** `id`, `name`, `role`, `area`, `entities` (`main`, plus e.g. `remote`, `power`), `transport` (the entity for play/pause), `volume` (the entity for volume).
+- **`power`:**
+  - `warmup`, `settle`, and `ready` (a template saying the device is ready);
+  - `on` / `off` / `on_extra`: actions, e.g. a Fire TV `WAKEUP`;
+  - `state`: a template for on/off. It also works for a device that is never powered, e.g. a PC watched by ping;
+  - `never_power`, `always_on`, `controller: none` (power is manual);
+  - `wake: last` with `wake_delay`;
+  - `busy` (`entity`, `states`, `timeout`): wait instead of sending power commands, e.g. while a Blu-ray is starting;
+  - `degraded`: a template meaning "on but not fully working";
+  - `unroute_on_release`: when this source is released, move matrix outputs still showing it to their `park` input.
+- **`inputs.<port>`:** `source` (or `option` for a matrix), `match: exact|contains`, `aliases`, `name`, `from`, `readback` (the value the read-back returns for this input), `always_select`, `cec_order`.
+- **`input_readback`:** an `action` that returns the current input (e.g. a `rest_command` asking the receiver's own API), and a `value` template that reads it from `response`. Use it when the entity's `source` attribute isn't reliable.
+- **`input_policy`:** `only_if_different`, `retries`, `retry_delay`, `timeout`, `manual` (inputs are set by hand).
+- **`outputs`:** a list of names, or per port `{select, park, name}`. `select` is the matrix entity choosing that output's input.
+- **`extras`:** per-input settings, e.g. a sound mode: `{action, field, attribute, by_input: {port: value}, only_if_different, delay_before}`.
+- **`external_users`:** `{id, active (template), on_take (actions, each may have a condition), input_unreliable_while_active}`.
+- **`room`** (on a display): `id`, `name`, `sources` (the order shown), `hidden_sources`, `default_source`, `audio`, `not_a_room` (a second screen in the same room).
+- **`activities`** (top level): `{id, name, members: [{room, source, mute}]}`.
 
-- every room's sources must be reachable;
-- no output may feed two inputs;
-- every `from` must name a device and output;
-- one display per room.
+Templates can use the device's entities by role: `main`, `remote`, `status`, and so on.
 
-Diagnostics export the whole config, ready to import again.
+## Troubleshooting
 
-## Install
-
-Add `https://github.com/heatvent/ha-theater-assistant` as a custom repository of type **Integration** in the Marketplace, install **Theater Assistant**, restart Home Assistant, and add the integration.
+- **A TV shows only some inputs in its settings.** It hasn't been on since it was added. Turn it on once; Theater Assistant remembers its inputs from then on.
+- **The room shows `degraded`.** Open `sensor.ta_<room>_av_status` and look at `last_run`: each step, its result, and how long it took. A Blu-ray that came up "half-on" (on, but its remote control service didn't start) is reported this way on purpose. The player needs a restart at the unit.
+- **The room's source shows "Other".** The TV or receiver is on an input that isn't connected in Theater Assistant, e.g. a TV app. Connect that input, or ignore it.
+- **What would it do?** Run `theater_assistant.plan` for the room and source. It returns the path and every input it would set, without touching anything.
+- **Debug logs:** in `configuration.yaml`, add `logger: logs: custom_components.theater_assistant: debug`.
 
 ## Not yet
 
-- SofaBaton hubs as triggers, and IR commands through a hub (`controller: sofabaton` is accepted, but nothing is sent yet).
-- Releasing automatically when a path changes outside the integration (it happens at the next watch or Off).
-- A wiring graph panel.
-- A device registry entry per AV device.
+- SofaBaton hubs as triggers, and IR commands through a hub (e.g. Xbox power).
+- Releasing equipment automatically when a room changes source outside Theater Assistant (it happens at the next watch or off).
+- A sidebar panel showing the wiring with live state.
