@@ -249,3 +249,16 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 - SofaBaton hubs as triggers, and IR commands through a hub (e.g. Xbox power).
 - Releasing equipment automatically when a room changes source outside Theater Assistant (it happens at the next watch or off).
 - Editing the wiring from the sidebar panel (it's read-only for now).
+
+## Support
+
+- Repository: [github.com/heatvent/ha-theater-assistant](https://github.com/heatvent/ha-theater-assistant)
+- Issues: [github.com/heatvent/ha-theater-assistant/issues](https://github.com/heatvent/ha-theater-assistant/issues)
+
+## Credits
+
+Written by heatvent, developed with [Claude Code](https://claude.com/claude-code).
+
+## License
+
+[MIT](LICENSE). Unofficial: not made or supported by Control4 (Snap One), SofaBaton, Sony or Amazon. Product names are trademarks of their owners and are used only to identify the devices it works with.
