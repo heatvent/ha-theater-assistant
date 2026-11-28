@@ -148,6 +148,7 @@ When you pick a source for a room:
 3. **Extras:** per-input settings, such as the receiver's sound mode.
 4. **Order:** devices power up in parallel, except where an ordering rule applies, e.g. "the TV on HDMI 3 before the receiver powers on", or "wake the Blu-ray last".
 5. **Release:** devices the room was using before and no longer needs are turned off, unless another room or a music zone is using them.
+6. **Keep on:** a device of the path that something else turns off during the watch, or within 60 seconds after it, is turned back on once (logged as "kept on"). Turning the room off, or music taking it, ends this.
 
 A step that fails is logged, the rest carries on, and the room shows `degraded`.
 

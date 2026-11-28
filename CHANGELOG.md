@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2 - 2026-11-28
+
+- **A device turned off by something else during or right after a watch is turned back on.** The cause seen live: Amp Zone Player powering its receiver down about 5 s after TA unjoined the receiver's zone, while the input stayed the same, which left the Theater with a TV and no sound.
+  - At the end of a watch, every device of the path that Home Assistant powers is checked again.
+  - For 60 seconds after the watch, the first time one of them goes off (while the room is on, not starting or stopping), it's powered on again, rerouted and given its sound mode. This shows as a "kept on" run.
+  - Room off, music taking the room, and a new watch end the guard.
+
 ## 1.4.1 - 2026-11-27
 
 - **The turntable takes the Theater again.** Template users (`active`) now take a room with "Turn the TV off when music takes the audio" when they turn true, after the same 3 seconds, as music players do. 1.4.0 only watched music players.

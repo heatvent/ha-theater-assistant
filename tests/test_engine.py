@@ -1162,3 +1162,67 @@ async def test_room_player_play_pause_goes_to_the_source(hass: HomeAssistant, wo
     assert not player.supported_features & 32  # no NEXT_TRACK on this source
     await player.async_media_play_pause()
     assert world.calls[-1][:2] == ("media_player.media_play_pause", LR_CUBE)
+
+
+# The guard (1.4.2): a device turned off by something else right after a watch
+
+
+async def test_a_receiver_turned_off_right_after_a_watch_comes_back(hass: HomeAssistant, world: World) -> None:
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    await settle(hass)
+    before = len(world.sent("media_player.turn_on", LR_RX))
+    world.set(LR_RX, "off")  # e.g. a music zone powering its receiver down late
+    await hass.async_block_till_done()
+    await settle(hass)
+    await settle(hass)
+    assert world.state(LR_RX) == "on"
+    assert len(world.sent("media_player.turn_on", LR_RX)) == before + 1
+    run = engine(world).history["living_room"][-1]
+    assert run.kind == "kept on"
+    assert any(s["result"] == "turned off by something else" for s in run.steps)
+    # Only once: a second off is left alone.
+    world.set(LR_RX, "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_RX) == "off"
+
+
+async def test_the_guard_ends(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "GUARD_SEC", 0.05)
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    await settle(hass)
+    world.set(LR_RX, "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_RX) == "off"
+
+
+async def test_room_off_is_not_undone_by_the_guard(hass: HomeAssistant, world: World) -> None:
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    await settle(hass)
+    await engine(world).async_room_off("living_room")
+    await settle(hass)
+    await settle(hass)
+    assert world.state(LR_RX) == "off"
+    assert engine(world).history["living_room"][-1].kind == "off"
+
+
+async def test_a_receiver_turned_off_during_the_watch_is_turned_back_on(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    world.set(LR_MUSIC, "playing", group_members=["media_player.kitchen_speakers", LR_MUSIC],
+              supported_features=256 | 524288)
+    real = world._apply
+
+    def late_off(service, entity_id, data):
+        real(service, entity_id, data)
+        if service == "unjoin":
+            hass.loop.call_later(0.3, lambda: world.set(LR_RX, "off"))
+
+    monkeypatch.setattr(world, "_apply", late_off)
+    world.set(LR_RX, "on", source="FIRE TV")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    await hass.async_block_till_done()
+    await settle(hass)
+    await settle(hass)
+    assert world.state(LR_RX) == "on"

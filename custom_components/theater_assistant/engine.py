@@ -54,6 +54,9 @@ _HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
 RECEIVER_ON_DELAY = 5
 # How long a sent sound mode has to show up before it is sent once more.
 EXTRA_VERIFY_SEC = 4
+# After a watch, a device of its path that something else turns off this soon is
+# turned back on (e.g. a music integration powering its receiver off late).
+GUARD_SEC = 60
 _ENTITY_RE = re.compile(
     r"\b(?:media_player|binary_sensor|sensor|switch|select|input_select|input_boolean|remote|light)"
     r"\.[a-z0-9_]+"
@@ -142,6 +145,8 @@ class Engine:
         # Room -> the devices its last watch brought up (the path can change under
         # it, e.g. a turntable moving the receiver's input; off still covers them).
         self._last_plan: dict[str, list[str]] = {}
+        # Room -> (until, plan, devices that were on) after a watch.
+        self._guards: dict[str, tuple[float, Plan, set[str]]] = {}
         self._hub_timers: dict[str, CALLBACK_TYPE] = {}
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
@@ -232,6 +237,8 @@ class Engine:
         if mem := self.hass.data.get(DOMAIN, {}).get("memory"):
             mem.remember_state(event.data.get("new_state"))
         self._refresh(fire=True)
+        if self._guards:
+            self._guard_check()
 
     @callback
     def _refresh(self, *, fire: bool) -> None:
@@ -864,6 +871,7 @@ class Engine:
         self.stopping.discard(plan.room)
         self.starting.add(plan.room)
         self._notify()
+        self._guards.pop(plan.room, None)
         before = self.trace(plan.room)
         devices = {d: self.house.devices[d] for d in plan.devices}
         dropped_plan = [d for d in self._last_plan.get(plan.room, []) if d not in devices]
@@ -924,6 +932,13 @@ class Engine:
 
         await asyncio.gather(*(bring_up(d) for d in devices.values()))
 
+        # Something else may have turned a device off meanwhile (a music zone that
+        # was just taken powering its receiver down late): turn it back on.
+        for device in devices.values():
+            if self._guarded(device) and not self.device_on(device):
+                run.step(device.id, "power", "turned off by something else")
+                await self._restore(device, plan, run)
+
         # 5. Release what this room no longer uses.
         dropped = [d for d in before.devices if before.on and d not in devices]
         dropped += [d for d in dropped_plan if d not in dropped]
@@ -936,12 +951,64 @@ class Engine:
             await self._mute(room.audio, run)
         run.finished = True
         run.duration = round(time.monotonic() - run.started, 1)
+        self._guards[plan.room] = (
+            time.monotonic() + GUARD_SEC,
+            plan,
+            {d.id for d in devices.values() if self._guarded(d) and self.device_on(d)},
+        )
         _LOGGER.info(
             "Watch %s on %s: %s",
             self.house.source_name(plan.source),
             room.name,
             "degraded: " + ", ".join(run.degraded) if run.degraded else "ok",
         )
+        return run
+
+    def _guarded(self, device: Device) -> bool:
+        """A device Home Assistant powers and can see is off."""
+        return (
+            not device.never_power
+            and not device.power.get("always_on")
+            and device.power["controller"] == "ha"
+            and bool(device.main or device.power.get("state"))
+        )
+
+    async def _restore(self, device: Device, plan: Plan, run: Run) -> None:
+        await self._power_on(device, run)
+        for hop in plan.routes:
+            if hop.device == device.id:
+                await self._set_input(device, hop, run)
+                await self._extras(device, hop.input, run)
+
+    @callback
+    def _guard_check(self) -> None:
+        now = time.monotonic()
+        for room_id, (until, plan, alive) in list(self._guards.items()):
+            if now > until:
+                del self._guards[room_id]
+                continue
+            if room_id in self.starting or room_id in self.stopping or not self.trace(room_id).on:
+                continue
+            off = [d for d in alive if not self.device_on(self.house.devices[d])]
+            if not off:
+                continue
+            del self._guards[room_id]
+            self.hass.async_create_task(self._run_room(room_id, self._keep_on(room_id, plan, off)))
+
+    async def _keep_on(self, room_id: str, plan: Plan, off: list[str]) -> Run:
+        run = Run(room_id, "kept on", plan.source)
+        self.history[room_id].append(run)
+        self._notify()
+        for device_id in off:
+            run.step(device_id, "power", "turned off by something else")
+            _LOGGER.info(
+                "%s: %s was turned off right after a watch; turning it back on",
+                self.house.rooms[room_id].name,
+                self.house.devices[device_id].name,
+            )
+            await self._restore(self.house.devices[device_id], plan, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
         return run
 
     async def _stop_player(self, entity_id: str) -> str:
@@ -1069,6 +1136,7 @@ class Engine:
         self._take_partners(room_id, run)
         run.step(room.audio, "release", "kept", f"used by {player}")
         located = [d.id for d in self.house.devices.values() if room.area and d.area == room.area]
+        self._guards.pop(room_id, None)
         planned = self._last_plan.pop(room_id, [])
         devices = [
             d for d in dict.fromkeys([room.display, *trace.devices, *planned, *located]) if d != room.audio
@@ -1159,6 +1227,7 @@ class Engine:
         located = [
             d.id for d in self.house.devices.values() if room.area and d.area == room.area
         ]
+        self._guards.pop(room_id, None)
         planned = self._last_plan.pop(room_id, [])
         devices = list(dict.fromkeys([room.display, *trace.devices, *planned, room.audio, *located]))
         await self._release(devices, room_id, run)
