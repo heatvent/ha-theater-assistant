@@ -573,12 +573,15 @@ class Engine:
                 return
             if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
                 run.step(device.id, "ready", "timeout", f"{device.power['warmup']:.0f} s")
-            elif device.power.get("settle") and device.id in self._powered_at:
-                # A device that needs a moment after power-on (the matrix ignores
-                # routes at first): the rest of it, however it was turned on.
-                left = device.power["settle"] - (time.monotonic() - self._powered_at[device.id])
-                if left > 0:
-                    await asyncio.sleep(left)
+            else:
+                if device.power.get("settle") and device.id in self._powered_at:
+                    # A device that needs a moment after power-on (the matrix ignores
+                    # routes at first): the rest of it, however it was turned on.
+                    left = device.power["settle"] - (time.monotonic() - self._powered_at[device.id])
+                    if left > 0:
+                        await asyncio.sleep(left)
+                # It came up: a later power-on (it was turned off again) is sent anew.
+                self._powered_at.pop(device.id, None)
             if self.device_degraded(device):
                 run.step(device.id, "ready", "degraded")
                 self.degraded_devices[device.id] = "degraded after power on"
