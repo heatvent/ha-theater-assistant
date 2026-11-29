@@ -168,3 +168,15 @@ async def test_hub_volume_does_not_wait_for_a_start(hass: HomeAssistant, world: 
     async with lock:  # a start in progress
         await asyncio.wait_for(_hub(world, "lr_receiver", bridge.CMD_VOLUME_UP), 1)
     assert len(world.sent("media_player.volume_up", LR_RX)) == 1
+
+
+async def test_hub_power_on_does_not_wait_for_ready(hass: HomeAssistant, world: World) -> None:
+    """Power On is sent and the hub's next command runs at once; the TV's input
+    step is what waits for the TV to be ready."""
+    _use_remote(world, ["living_room"])
+    await _hub(world, "lr_tv", bridge.CMD_POWER_ON)
+    assert world.state(TV["living_room"]) == "on"
+    tv = hass.states.get(TV["living_room"])
+    assert tv.attributes.get("source_list") is None  # not ready yet, and not waited for
+    await _hub(world, "lr_tv", bridge.CMD_INPUT, "hdmi_3")
+    assert world.sent("media_player.select_source", TV["living_room"])  # after it was ready
