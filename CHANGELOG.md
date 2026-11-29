@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.5 - 2026-11-29
+
+- **"Volume 0" on hub devices.** Every virtual device with volume (receivers, a TV that is its room's audio) gets a Volume 0 command: an activity can start a room silent with a step in the SofaBaton app, e.g. the Bar in Theater/Bar. It runs in the activity's order, once the device is ready. Run `create_hub_devices` again to add it to devices already on a hub.
+
 ## 1.5.4 - 2026-11-29
 
 - **A hub's Power On is sent in the background**, so the hub's next command runs at once. A Fire TV's turn_on goes over ADB and took about 2.8 s, holding up the whole start when it came first.

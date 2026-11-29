@@ -1463,6 +1463,10 @@ class Engine:
                 # step (next in the activity) waits for it to be ready.
                 await self._take_external(device, run)
                 await self._power_on(device, run, wait=False)
+            elif command == bridge.CMD_VOLUME_SET:
+                # In the activity's order, so after the device's input step: once it is
+                # ready (a TV ignores volume while it starts).
+                await self._hub_volume_set(device, arg, run)
             elif command == bridge.CMD_INPUT:
                 if not arg or arg not in device.inputs:
                     run.step(device.id, f"input {arg}", "failed", "no such input")
@@ -1537,6 +1541,17 @@ class Engine:
             _LOGGER.warning("%s: volume %s failed: %s", device.name, "up" if up else "down", err)
         finally:
             self._vol_waiting[device.id] -= 1
+
+    async def _hub_volume_set(self, device: Device, arg: str | None, run: Run) -> None:
+        try:
+            level = max(0.0, min(100.0, float(arg or "0"))) / 100
+        except ValueError:
+            run.step(device.id, "volume", "failed", f"not a level: {arg!r}")
+            return
+        if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
+            run.step(device.id, "volume", "skipped", "not on")
+            return
+        await self._set_volume(device.id, level, run)
 
     async def _hub_mute(self, device: Device) -> None:
         entity = device.volume or device.main
