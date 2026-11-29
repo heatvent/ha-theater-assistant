@@ -30,6 +30,7 @@ from .const import (
     POLL_INTERVAL,
     RELEASE_ORDER,
     ROLE_SOURCE,
+    ROLE_SWITCH,
     ROOM_DEGRADED,
     ROOM_OFF,
     ROOM_ON,
@@ -39,9 +40,33 @@ from .const import (
     SOURCE_OTHER,
 )
 from .graph import Hop, Plan, make_plan
-from .model import Device, HouseConfig
+from .model import Device, HouseConfig, Link
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _waits_on(
+    waits: dict[str, list[asyncio.Event]],
+    routed_evt: dict[str, asyncio.Event],
+    device: str,
+    other: str,
+) -> bool:
+    """Whether ``device`` already waits, directly or through others, on ``other``.
+
+    Adding the reverse wait would then deadlock the bring-up.
+    """
+    owner = {id(evt): dev for dev, evt in routed_evt.items()}
+    seen: set[str] = set()
+    queue = [device]
+    while queue:
+        current = queue.pop()
+        if current == other:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        queue.extend(owner[id(evt)] for evt in waits.get(current, []) if id(evt) in owner)
+    return False
 
 MUTE_RETRY_SEC = 3
 # Music must keep playing this long before it takes the room (ignores blips).
@@ -576,6 +601,18 @@ class Engine:
                 return str(item)
         return wanted
 
+    def _route_differs(self, device: Device, hop: Hop) -> bool:
+        """Whether a watch has to change this hop's input (True when unknown)."""
+        spec = device.inputs.get(hop.input or "", {})
+        if device.input_policy.get("manual"):
+            return False
+        if device.per_output_select:
+            select = device.outputs.get(hop.output or "", {}).get("select")
+            state = self.hass.states.get(select) if select else None
+            return state is None or state.state != spec.get("option")
+        state = self.hass.states.get(device.main) if device.main else None
+        return state is None or state.attributes.get("source") != self._source_name(device, spec)
+
     async def _set_input(self, device: Device, hop: Hop, run: Run) -> None:
         spec = device.inputs[hop.input]
         policy = device.input_policy
@@ -909,6 +946,23 @@ class Engine:
         for device in devices.values():
             if device.power.get("wake") == "last" and device.id != display:
                 waits[device.id].append(routed_evt[display])
+        # A switch (the matrix) that has to change a route goes first: the source it
+        # picks and the device behind its output wait for it. Otherwise the source
+        # can wake the receiver by CEC and the re-route reaches an already-on
+        # receiver as a new source, which pops the Sony's Watch/Listen menu.
+        for hop in plan.routes:
+            switch = devices[hop.device]
+            if switch.role != ROLE_SWITCH or not self._route_differs(switch, hop):
+                continue
+            neighbours = [switch.feeds[hop.input].device] if hop.input in switch.feeds else []
+            neighbours += [
+                d.id
+                for d in devices.values()
+                if Link(switch.id, hop.output) in d.feeds.values()
+            ]
+            for other in neighbours:
+                if other in devices and not _waits_on(waits, routed_evt, switch.id, other):
+                    waits[other].append(routed_evt[switch.id])
 
         async def bring_up(device: Device) -> None:
             try:

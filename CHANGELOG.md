@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.3 - 2026-11-29
+
+- **The matrix re-routes before the source and receiver come on.** When a watch has to change a switch's route (the matrix output still on another room's cube), the source it picks and the device behind that output now wait for the route. Before, all devices came up together. The cube woke the Living Room receiver by CEC 3 s before the matrix switched, and the late switch reached an already-on receiver as a new source, popping the Sony's Watch/Listen menu. A route that is already right adds no wait. A wait that would deadlock (the switch already waiting on that device) is skipped.
+
 ## 1.4.2 - 2026-11-28
 
 - **A device turned off by something else during or right after a watch is turned back on.** The cause seen live: Amp Zone Player powering its receiver down about 5 s after TA unjoined the receiver's zone, while the input stayed the same, which left the Theater with a TV and no sound.

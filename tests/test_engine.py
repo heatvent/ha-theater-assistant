@@ -217,6 +217,35 @@ async def test_rooms_turning_off_together_do_not_keep_each_other(
     assert world.state(MATRIX) == "off"
 
 
+async def test_matrix_re_route_goes_before_the_cube_and_receiver(
+    hass: HomeAssistant, world: World
+) -> None:
+    # Left on the Theater cube by an earlier watch: the matrix has to re-route, and
+    # the cube (which wakes the receiver by CEC) and the receiver wait for it.
+    world.set(OUT[4], "Theater Fire TV Cube")
+    world.set(MATRIX, "on")
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    route, cube_on, rx_on = world.order(
+        ("select.select_option", OUT[4]),
+        ("media_player.turn_on", LR_CUBE),
+        ("media_player.turn_on", LR_RX),
+    )
+    assert route < cube_on
+    assert route < rx_on
+    assert world.state(OUT[4]) == "Living Room Fire TV Cube"
+    assert engine(world).room_state("living_room") == "on"
+
+
+async def test_matrix_already_routed_does_not_hold_the_cube(
+    hass: HomeAssistant, world: World
+) -> None:
+    world.set(MATRIX, "on")  # out_4 already on the LR cube (world default)
+    await engine(world).async_watch("living_room", "lr_fire_tv")
+    assert world.sent("select.select_option", OUT[4]) == []
+    assert world.sent("media_player.turn_on", LR_CUBE)
+    assert engine(world).room_state("living_room") == "on"
+
+
 async def test_blu_ray_wakes_last(hass: HomeAssistant, world: World) -> None:
     await engine(world).async_watch("living_room", "blu_ray")
     tv_input, bd_on = world.order(
