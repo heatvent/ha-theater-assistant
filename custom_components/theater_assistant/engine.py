@@ -48,6 +48,9 @@ _LOGGER = logging.getLogger(__name__)
 # SofaBaton bridge: Power Offs from a hub are released together this long after
 # the last one; commands this close together share one run in the room's log.
 HUB_OFF_SETTLE_SEC = 2.0
+# A hub Power Off for a device a room still uses (the hub sends it before the
+# step that moves the room off it) is retried this long, after each later command.
+HUB_DEFER_OFF_SEC = 30.0
 HUB_RUN_SEC = 20.0
 HUB_VOLUME_QUEUE = 3
 
@@ -190,6 +193,8 @@ class Engine:
         self.remotes: dict[str, dict[str, Any]] = {}
         self._hub_off: dict[str, list[str]] = {}  # remote -> devices whose Power Off came in
         self._hub_off_timers: dict[str, CALLBACK_TYPE] = {}
+        # remote -> {device: deadline}: hub Power Offs kept because a room still used it
+        self._hub_deferred: dict[str, dict[str, float]] = {}
         self._hub_runs: dict[str, Run] = {}
         self._vol_locks: dict[str, asyncio.Lock] = {}
         self._vol_waiting: dict[str, int] = {}
@@ -1458,6 +1463,9 @@ class Engine:
         lock = self._hub_locks.setdefault(remote, asyncio.Lock())
         async with lock:
             run = self._hub_run(remote)
+            if command in (bridge.CMD_POWER_ON, bridge.CMD_INPUT):
+                # Wanted again (e.g. switched back within the window): not an off any more.
+                self._hub_deferred.get(remote, {}).pop(device_id, None)
             if command == bridge.CMD_POWER_ON:
                 # Send and move on, so devices boot together; the device's input
                 # step (next in the activity) waits for it to be ready.
@@ -1478,6 +1486,7 @@ class Engine:
                 await self._power_on(device, run)
                 await self._set_input(device, Hop(device.id, arg, output), run)
                 await self._extras(device, arg, run)
+            await self._retry_deferred_off(remote, run)
             run.duration = round(time.monotonic() - run.started, 1)
         self._notify()
 
@@ -1515,10 +1524,32 @@ class Engine:
             # After any start still running for this hub (Off pressed while it starts).
             async with self._hub_locks.setdefault(remote, asyncio.Lock()):
                 await self._release(devices, None, run)
+                deadline = time.monotonic() + HUB_DEFER_OFF_SEC
+                deferred = self._hub_deferred.setdefault(remote, {})
+                for device_id in devices:
+                    if self.rooms_using(device_id):
+                        deferred[device_id] = deadline
+                await self._retry_deferred_off(remote, run)
         finally:
             self.stopping.difference_update(going)
         run.duration = round(time.monotonic() - run.started, 1)
         self._notify()
+
+    async def _retry_deferred_off(self, remote: str, run: Run) -> None:
+        """Release hub Power Offs that were kept while a room used the device, once
+        no room does (the hub moved the room to another source after the Off)."""
+        deferred = self._hub_deferred.get(remote)
+        if not deferred:
+            return
+        now = time.monotonic()
+        for device_id, deadline in list(deferred.items()):
+            if now > deadline or device_id not in self.house.devices:
+                deferred.pop(device_id, None)
+                continue
+            if self.rooms_using(device_id):
+                continue
+            deferred.pop(device_id, None)
+            await self._release([device_id], None, run)
 
     async def _hub_volume(self, device: Device, up: bool) -> None:
         """One step per press. A held key repeats faster than a receiver steps:

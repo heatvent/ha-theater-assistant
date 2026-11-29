@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.6 - 2026-11-29
+
+- **A source's hub Power Off is no longer lost when it comes before the route change.** On an activity switch the hub can send the old source's Power Off (Theater FTV Power) before the step that moves the room to the new source (the matrix to the Blu-ray). TA kept the source on because a room still used it, and nothing checked again, so the Theater Fire TV stayed on. A kept hub Power Off is now retried after each later command from that hub for 30 s, and released once no room uses the device. A Power On or input for it in that window cancels it.
+
 ## 1.5.5 - 2026-11-29
 
 - **"Volume 0" on hub devices.** Every virtual device with volume (receivers, a TV that is its room's audio) gets a Volume 0 command: an activity can start a room silent with a step in the SofaBaton app, e.g. the Bar in Theater/Bar. It runs in the activity's order, once the device is ready. Run `create_hub_devices` again to add it to devices already on a hub.
