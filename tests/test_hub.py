@@ -175,8 +175,23 @@ async def test_hub_power_on_does_not_wait_for_ready(hass: HomeAssistant, world: 
     step is what waits for the TV to be ready."""
     _use_remote(world, ["living_room"])
     await _hub(world, "lr_tv", bridge.CMD_POWER_ON)
+    await hass.async_block_till_done()  # the power-on is sent in the background
     assert world.state(TV["living_room"]) == "on"
     tv = hass.states.get(TV["living_room"])
     assert tv.attributes.get("source_list") is None  # not ready yet, and not waited for
     await _hub(world, "lr_tv", bridge.CMD_INPUT, "hdmi_3")
     assert world.sent("media_player.select_source", TV["living_room"])  # after it was ready
+
+
+async def test_power_on_is_not_sent_twice_while_starting(hass: HomeAssistant, world: World) -> None:
+    """A TV that reports "on" late: the input step waits instead of sending Power On again."""
+    _use_remote(world, ["living_room"])
+    await _hub(world, "lr_tv", bridge.CMD_POWER_ON)
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off", source_list=None)  # not reporting on yet
+    hass.loop.call_later(
+        0.05, lambda: world.set(TV["living_room"], "on", source_list=["HDMI 1", "HDMI 2", "HDMI 3/ARC", "HDMI 4"])
+    )
+    await _hub(world, "lr_tv", bridge.CMD_INPUT, "hdmi_3")
+    assert len(world.sent("media_player.turn_on", TV["living_room"])) == 1
+    assert world.sent("media_player.select_source", TV["living_room"])
