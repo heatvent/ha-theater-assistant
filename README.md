@@ -15,6 +15,8 @@ It controls the equipment through the integrations you already have: Sony Bravia
 - [Set up: add your devices](#set-up-add-your-devices)
 - [Device settings](#device-settings)
 - [Multi-room activities](#multi-room-activities)
+- [Remotes](#remotes)
+- [The SofaBaton hub](#the-sofabaton-hub)
 - [The sidebar panel](#the-sidebar-panel)
 - [Rooms](#rooms)
 - [What it adds to Home Assistant](#what-it-adds-to-home-assistant)
@@ -71,7 +73,7 @@ Click the gear of a device to open its settings, which are a single page:
 - **Music on this receiver** (receivers only, folded): the music players that play through it. See [Sharing with music](#sharing-with-music).
 - **Power** (folded): who turns it on and off, and which entity shows whether it's on:
   - **Home Assistant** (the default);
-  - **a SofaBaton hub**, sending a named IR command to a hub device (e.g. "Xbox", "PowerToggle");
+  - **a SofaBaton hub**: the hub powers it (e.g. an Xbox with only an IR power toggle), so Theater Assistant never sends it power. It still switches inputs and reads the device's state;
   - **by hand** (Home Assistant doesn't);
   - **never** (e.g. a PC that must not be woken or put to sleep).
 
@@ -88,6 +90,42 @@ Theater Assistant remembers each device's input list whenever it's on. So the se
 **Add multi-room activity** on the integration page puts the same source in several rooms at once, e.g. the Theater Fire TV in the Theater and the Bar, with the Bar muted. Each room can also have a **start volume** (0–100 %). Start it with `theater_assistant.activity`.
 
 **Go off together** (on by default): when music takes one of the rooms, the others still on the activity go off too. A room that is turned off or switched to another source leaves the activity.
+
+## Remotes
+
+Theater Assistant doesn't need a particular remote. Remotes work with it in two ways, and most houses use both.
+
+**1. A button asks Theater Assistant.** Anything that can run a Home Assistant action can start a watch, turn a room off or change the volume: a SofaBaton or Harmony hub, a Zigbee or Z-Wave button, a dashboard, voice, an automation. Point it at the room's entities:
+
+```yaml
+# "Watch Fire TV" button
+- action: media_player.select_source
+  target: {entity_id: media_player.ta_living_room}
+  data: {source: Living Room Fire TV}
+
+# "Off" button
+- action: media_player.turn_off
+  target: {entity_id: media_player.ta_living_room}
+
+# Volume, mute, and keys for whatever the room is watching
+- action: media_player.volume_up
+  target: {entity_id: media_player.ta_living_room}
+- action: remote.send_command
+  target: {entity_id: remote.ta_living_room}
+  data: {command: UP}
+```
+
+How a button reaches Home Assistant depends on the remote. For example:
+- **SofaBaton X hubs:** with the Sofabaton X integration, a Wi-Fi device's commands arrive in Home Assistant, and an automation turns each one into an action above.
+- **Other remotes:** a webhook or the remote's own Home Assistant integration.
+
+Theater Assistant has no remote setup of its own. It only provides the entities and actions the automation calls.
+
+**2. A remote controls the equipment directly.** A TV remote, or a hub activity sending IR to the receiver, switches inputs without Theater Assistant. That's fine: Theater Assistant works out each room's state from the devices (the TV's input, then the receiver's, then the matrix output), not from what it sent. The room's entities follow, and the next watch or off starts from what is really on.
+
+**Don't let both do the same job.** If a hub activity powers devices or switches inputs itself, and also asks Theater Assistant to watch, the two fight: a device toggled twice, or an input selected again, which makes some receivers open a menu. So let the hub send only what Theater Assistant can't:
+- **Power or inputs Home Assistant can't control** (e.g. an Xbox with only an IR power toggle): set that device's **Power** to **a SofaBaton hub** (below), so Theater Assistant leaves its power alone.
+- **Everything else** (power, inputs, volume): leave it to Theater Assistant, and have the hub's buttons call the actions above.
 
 ## The SofaBaton hub
 
@@ -246,7 +284,8 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 
 ## Not yet
 
-- SofaBaton hubs as triggers, and IR commands through a hub (e.g. Xbox power).
+- Sending IR through a SofaBaton hub (e.g. Xbox power). For now the hub sends it itself (see [Remotes](#remotes)).
+- A built-in way to map remote buttons to rooms. For now each button is an automation (see [Remotes](#remotes)).
 - Releasing equipment automatically when a room changes source outside Theater Assistant (it happens at the next watch or off).
 - Editing the wiring from the sidebar panel (it's read-only for now).
 
