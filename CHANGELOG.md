@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 - 2026-11-29
+
+- **`create_hub_devices` never takes over another kind of device.** Only an IP device of the same name counts as one to update; if the hub has an IR or Bluetooth device with a virtual device's name (a hub's Bluetooth "Living Room Fire TV"), nothing is created and the error names it.
+- **`set_remote` has `names`**: another name on the hub for a device (device id, or device.output for a matrix output), e.g. `{lr_fire_tv: LR Fire TV Power}`.
+
 ## 1.5.0 - 2026-11-29
 
 - **SofaBaton remotes, first version** (docs/PLAN-remotes.md). Theater Assistant can put a virtual device on a SofaBaton hub for each piece of equipment a remote's rooms use, and carry out their commands. You build activities in the SofaBaton app with those devices, so what each activity does is visible there.

@@ -134,9 +134,16 @@ def _input_name(house: HouseConfig, device: Device, port: str) -> str:
 
 
 def bridge_devices(
-    hass: HomeAssistant | None, house: HouseConfig, rooms: list[str]
+    hass: HomeAssistant | None,
+    house: HouseConfig,
+    rooms: list[str],
+    names: dict[str, str] | None = None,
 ) -> list[BridgeDevice]:
-    """The virtual devices a remote serving these rooms needs, in a stable order."""
+    """The virtual devices a remote serving these rooms needs, in a stable order.
+
+    ``names`` (device id, or device.output for a matrix output) overrides the name
+    on the hub, e.g. when the hub already has a Bluetooth device of that name."""
+    names = names or {}
     result: list[BridgeDevice] = []
     audio_devices = {house.rooms[r].audio for r in rooms if r in house.rooms}
     order = {ROLE_SWITCH: 0, ROLE_DISPLAY: 1, ROLE_PROCESSOR: 2, ROLE_SOURCE: 3}
@@ -153,6 +160,8 @@ def bridge_devices(
             bridge = BridgeDevice(f"{device_id}.{output}", hub_name(name), device_id, output)
         else:
             bridge = BridgeDevice(device_id, hub_name(device.name), device_id, None)
+        if bridge.key in names:
+            bridge.name = hub_name(names[bridge.key])
         if powered:
             bridge.commands.append(BridgeCommand("Power On", CMD_POWER_ON))
             bridge.commands.append(BridgeCommand("Power Off", CMD_POWER_OFF))
@@ -238,9 +247,25 @@ async def async_create_on_hub(
         raise HomeAssistantError("The Sofabaton X integration is not loaded")
     hub = remote["hub_device"]
     report: list[dict[str, Any]] = []
-    for bridge in bridge_devices(hass, house, remote["rooms"]):
+    bridges = bridge_devices(hass, house, remote["rooms"], remote.get("names"))
+    # Never take over a device of another kind (an IR or Bluetooth device of the same name).
+    clashes = [
+        f"{b.name} ({b.key})"
+        for b in bridges
+        for v in _hub_devices(hass, hub).values()
+        if v.get("name") == b.name and v.get("device_class") != "wifi_ip"
+    ]
+    if clashes:
+        raise HomeAssistantError(
+            "The hub already has a non-IP device named "
+            + ", ".join(clashes)
+            + ". Give these another name with set_remote's names option, e.g. names: {lr_fire_tv: LR Fire TV Power}"
+        )
+    for bridge in bridges:
         existing = {
-            int(k): v for k, v in _hub_devices(hass, hub).items() if v.get("name") == bridge.name
+            int(k): v
+            for k, v in _hub_devices(hass, hub).items()
+            if v.get("name") == bridge.name and v.get("device_class") == "wifi_ip"
         }
         if existing:
             device_id = min(existing)

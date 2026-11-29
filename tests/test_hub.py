@@ -135,3 +135,13 @@ async def test_webhook_runs_the_command(hass: HomeAssistant, world: World, hass_
     assert world.state(OUT[4]) == "Living Room Fire TV Cube"
     bad = await client.post(f"/api/webhook/{hook}?d=matrix&c=explode")
     assert bad.status == 400
+
+
+async def test_names_override_the_hub_name(hass: HomeAssistant, world: World) -> None:
+    devices = bridge.bridge_devices(
+        None, engine(world).house, ["living_room"], {"lr_fire_tv": "LR Fire TV Power", "matrix.out_4": "Matrix LR"}
+    )
+    names = {d.key: d.name for d in devices}
+    assert names["lr_fire_tv"] == "LR Fire TV Power"
+    assert names["matrix.out_4"] == "Matrix LR"
+    assert names["theater_fire_tv"] == "Theater Fire TV"

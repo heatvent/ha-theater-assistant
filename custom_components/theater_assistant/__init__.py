@@ -361,11 +361,14 @@ def _register_services(hass: HomeAssistant) -> None:
         }
         if call.data.get("url"):
             remote["url"] = call.data["url"]
+        if call.data.get("names"):
+            remote["names"] = {str(k): str(v) for k, v in call.data["names"].items()}
         remotes = [r for r in entry.options.get(OPT_REMOTES) or [] if r.get("id") != remote["id"]]
         remotes.append(remote)
         hass.config_entries.async_update_entry(entry, options={**entry.options, OPT_REMOTES: remotes})
         engine.remotes = {r["id"]: dict(r) for r in remotes}
-        return {"remote": remote, "devices": [b.name for b in bridge.bridge_devices(hass, engine.house, remote["rooms"])]}
+        devices = bridge.bridge_devices(hass, engine.house, remote["rooms"], remote.get("names"))
+        return {"remote": remote, "devices": {b.key: b.name for b in devices}}
 
     async def remove_remote(call: ServiceCall) -> None:
         entry, engine = _engine(hass)
@@ -436,6 +439,7 @@ def _register_services(hass: HomeAssistant) -> None:
                 vol.Required("hub_device"): cv.string,
                 vol.Required("rooms"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("url"): cv.url,
+                vol.Optional("names"): {cv.string: cv.string},
             }
         ),
         supports_response=SupportsResponse.OPTIONAL,

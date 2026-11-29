@@ -328,6 +328,10 @@
         "url": {
           "name": "Home Assistant URL",
           "description": "The address the hub calls. Defaults to Home Assistant's local URL."
+        },
+        "names": {
+          "name": "Names on the hub",
+          "description": "Other names for some devices on the hub (device id, or device.output for a matrix output), e.g. when the hub already has a Bluetooth device of that name."
         }
       }
     },
