@@ -145,3 +145,26 @@ async def test_names_override_the_hub_name(hass: HomeAssistant, world: World) ->
     assert names["lr_fire_tv"] == "LR Fire TV Power"
     assert names["matrix.out_4"] == "Matrix LR"
     assert names["theater_fire_tv"] == "Theater Fire TV"
+
+
+async def test_hub_commands_run_in_order(hass: HomeAssistant, world: World) -> None:
+    """The TV's HDMI 3 (which waits for the TV to be ready) is done before the
+    receiver's Power On that the hub sent right after it."""
+    _use_remote(world, ["living_room"])
+    first = hass.async_create_task(_hub(world, "lr_tv", bridge.CMD_INPUT, "hdmi_3"))
+    await asyncio.sleep(0)
+    second = hass.async_create_task(_hub(world, "lr_receiver", bridge.CMD_POWER_ON))
+    await asyncio.gather(first, second)
+    tv_input, rx_on = world.order(
+        ("media_player.select_source", TV["living_room"]), ("media_player.turn_on", LR_RX)
+    )
+    assert tv_input < rx_on
+
+
+async def test_hub_volume_does_not_wait_for_a_start(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["living_room"])
+    world.set(LR_RX, "on")
+    lock = engine(world)._hub_locks.setdefault(REMOTE, asyncio.Lock())
+    async with lock:  # a start in progress
+        await asyncio.wait_for(_hub(world, "lr_receiver", bridge.CMD_VOLUME_UP), 1)
+    assert len(world.sent("media_player.volume_up", LR_RX)) == 1

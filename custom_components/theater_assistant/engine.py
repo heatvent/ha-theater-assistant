@@ -193,6 +193,7 @@ class Engine:
         self._hub_runs: dict[str, Run] = {}
         self._vol_locks: dict[str, asyncio.Lock] = {}
         self._vol_waiting: dict[str, int] = {}
+        self._hub_locks: dict[str, asyncio.Lock] = {}  # remote -> power/input in order
 
     # Lifecycle and listeners
 
@@ -1422,22 +1423,28 @@ class Engine:
                     "remote", "send_command", {"command": arg}, target={"entity_id": remote_entity}
                 )
             return
-        run = self._hub_run(remote)
-        if command == bridge.CMD_POWER_ON:
-            await self._take_external(device, run)
-            await self._power_on(device, run)
-        elif command == bridge.CMD_INPUT:
-            if not arg or arg not in device.inputs:
-                run.step(device.id, f"input {arg}", "failed", "no such input")
-                return
-            if device.per_output_select and output not in device.outputs:
-                run.step(device.id, f"input {arg}", "failed", f"no output {output!r}")
-                return
-            await self._take_external(device, run)
-            await self._power_on(device, run)
-            await self._set_input(device, Hop(device.id, arg, output), run)
-            await self._extras(device, arg, run)
-        run.duration = round(time.monotonic() - run.started, 1)
+        # Power and inputs from one hub run one at a time, in the activity's order,
+        # each waiting for the last to finish (a TV until it is ready), so the
+        # order the user built holds: e.g. the TV on HDMI 3 before the receiver
+        # comes on. asyncio.Lock wakes waiters in arrival order.
+        lock = self._hub_locks.setdefault(remote, asyncio.Lock())
+        async with lock:
+            run = self._hub_run(remote)
+            if command == bridge.CMD_POWER_ON:
+                await self._take_external(device, run)
+                await self._power_on(device, run)
+            elif command == bridge.CMD_INPUT:
+                if not arg or arg not in device.inputs:
+                    run.step(device.id, f"input {arg}", "failed", "no such input")
+                    return
+                if device.per_output_select and output not in device.outputs:
+                    run.step(device.id, f"input {arg}", "failed", f"no output {output!r}")
+                    return
+                await self._take_external(device, run)
+                await self._power_on(device, run)
+                await self._set_input(device, Hop(device.id, arg, output), run)
+                await self._extras(device, arg, run)
+            run.duration = round(time.monotonic() - run.started, 1)
         self._notify()
 
     def _queue_hub_off(self, remote: str, device_id: str) -> None:
@@ -1471,7 +1478,9 @@ class Engine:
         self.stopping.update(going)
         self._notify()
         try:
-            await self._release(devices, None, run)
+            # After any start still running for this hub (Off pressed while it starts).
+            async with self._hub_locks.setdefault(remote, asyncio.Lock()):
+                await self._release(devices, None, run)
         finally:
             self.stopping.difference_update(going)
         run.duration = round(time.monotonic() - run.started, 1)
