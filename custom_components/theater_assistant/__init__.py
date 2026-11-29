@@ -31,7 +31,13 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, OPT_ACTIVITIES, SUBENTRY_ACTIVITY
+from aiohttp import web
+
+from homeassistant.components import webhook
+from homeassistant.helpers.network import NoURLAvailableError, get_url
+
+from . import hub as bridge
+from .const import DOMAIN, OPT_ACTIVITIES, OPT_REMOTES, SUBENTRY_ACTIVITY
 from .engine import Engine
 from .memory import async_setup_memory
 from .repairs import async_check as async_check_repairs
@@ -99,6 +105,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> b
         room.id: by_device.get(room.display) for room in house.rooms.values()
     }
     entry.runtime_data = engine
+    engine.remotes = {r["id"]: dict(r) for r in entry.options.get(OPT_REMOTES) or []}
+    webhook.async_register(
+        hass,
+        DOMAIN,
+        "Theater Assistant (SofaBaton hubs)",
+        webhook_id(entry),
+        _handle_webhook,
+        local_only=True,
+        allowed_methods=("POST", "GET", "PUT"),
+    )
+    entry.async_on_unload(lambda: webhook.async_unregister(hass, webhook_id(entry)))
     engine.async_start()
     _remove_own_devices(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -194,6 +211,29 @@ async def async_remove_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> 
     from .repairs import async_clear
 
     async_clear(hass)
+
+
+def webhook_id(entry: ConfigEntry) -> str:
+    """Stable per install, not guessable from outside (the entry id is random), local only."""
+    return f"{DOMAIN}_{entry.entry_id.lower()}"
+
+
+async def _handle_webhook(hass: HomeAssistant, hook_id: str, request: web.Request) -> web.Response:
+    """A command from a SofaBaton hub's virtual device. Answer at once, work afterwards."""
+    try:
+        remote, device, output, command, arg = bridge.parse_command(dict(request.query))
+    except ValueError as err:
+        _LOGGER.warning("Theater Assistant webhook: %s", err)
+        return web.Response(status=400)
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        return web.Response(status=503)
+    engine: Engine = entries[0].runtime_data
+    hass.async_create_background_task(
+        engine.async_hub_command(remote, device, output, command, arg),
+        f"{DOMAIN} hub {command} {device}",
+    )
+    return web.Response(status=200)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TheaterConfigEntry) -> bool:
@@ -305,6 +345,50 @@ def _register_services(hass: HomeAssistant) -> None:
             "warnings": house.warnings,
         }
 
+    async def set_remote(call: ServiceCall) -> ServiceResponse:
+        entry, engine = _engine(hass)
+        device = dr.async_get(hass).async_get(call.data["hub_device"])
+        if device is None or not any(
+            (e := hass.config_entries.async_get_entry(eid)) is not None and e.domain == bridge.SOFABATON_DOMAIN
+            for eid in device.config_entries
+        ):
+            raise ServiceValidationError("hub_device must be a Sofabaton X hub device")
+        remote = {
+            "id": call.data["id"],
+            "name": call.data.get("name") or device.name_by_user or device.name or call.data["id"],
+            "hub_device": device.id,
+            "rooms": [_room_id(engine, r) for r in call.data["rooms"]],
+        }
+        if call.data.get("url"):
+            remote["url"] = call.data["url"]
+        remotes = [r for r in entry.options.get(OPT_REMOTES) or [] if r.get("id") != remote["id"]]
+        remotes.append(remote)
+        hass.config_entries.async_update_entry(entry, options={**entry.options, OPT_REMOTES: remotes})
+        engine.remotes = {r["id"]: dict(r) for r in remotes}
+        return {"remote": remote, "devices": [b.name for b in bridge.bridge_devices(hass, engine.house, remote["rooms"])]}
+
+    async def remove_remote(call: ServiceCall) -> None:
+        entry, engine = _engine(hass)
+        remotes = [r for r in entry.options.get(OPT_REMOTES) or [] if r.get("id") != call.data["id"]]
+        hass.config_entries.async_update_entry(entry, options={**entry.options, OPT_REMOTES: remotes})
+        engine.remotes = {r["id"]: dict(r) for r in remotes}
+
+    async def create_hub_devices(call: ServiceCall) -> ServiceResponse:
+        entry, engine = _engine(hass)
+        remote = engine.remotes.get(call.data["remote"])
+        if remote is None:
+            raise ServiceValidationError(f"Unknown remote {call.data['remote']!r}: add it with set_remote")
+        base = remote.get("url")
+        if not base:
+            try:
+                base = get_url(hass, allow_external=False, allow_cloud=False, prefer_external=False)
+            except NoURLAvailableError as err:
+                raise ServiceValidationError(
+                    "Home Assistant has no local URL: set one, or pass url to set_remote"
+                ) from err
+        report = await bridge.async_create_on_hub(hass, engine.house, remote, webhook_id(entry), base)
+        return {"remote": remote["id"], "url": base, "devices": report}
+
     room_schema = vol.Schema({vol.Required("room"): cv.string})
     hass.services.async_register(
         DOMAIN,
@@ -341,6 +425,31 @@ def _register_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(DOMAIN, "export_config", export, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(
+        DOMAIN,
+        "set_remote",
+        set_remote,
+        schema=vol.Schema(
+            {
+                vol.Required("id"): cv.slug,
+                vol.Optional("name"): cv.string,
+                vol.Required("hub_device"): cv.string,
+                vol.Required("rooms"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("url"): cv.url,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "remove_remote", remove_remote, schema=vol.Schema({vol.Required("id"): cv.string})
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "create_hub_devices",
+        create_hub_devices,
+        schema=vol.Schema({vol.Required("remote"): cv.string}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     hass.services.async_register(
         DOMAIN,
         "import_config",

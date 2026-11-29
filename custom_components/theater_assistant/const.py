@@ -8,6 +8,7 @@ SUBENTRY_DEVICE = "device"
 SUBENTRY_ROOM = "room"
 SUBENTRY_ACTIVITY = "activity"
 OPT_ACTIVITIES = "activities"
+OPT_REMOTES = "remotes"
 
 ENTITY_PREFIX = "ta_"
 

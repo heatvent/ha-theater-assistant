@@ -304,6 +304,52 @@
     "export_config": {
       "name": "Export config",
       "description": "Return the whole setup (devices, connections, rooms and activities) as YAML, ready for import_config."
+    },
+    "set_remote": {
+      "name": "Set remote",
+      "description": "Add or change a SofaBaton remote: its hub and the rooms it runs. Theater Assistant then knows which rooms the hub's commands are for.",
+      "fields": {
+        "id": {
+          "name": "Id",
+          "description": "A short id for this remote, e.g. living_room_remote."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Shown in the rooms' run log. Defaults to the hub's name."
+        },
+        "hub_device": {
+          "name": "Hub",
+          "description": "The Sofabaton X hub device."
+        },
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms this remote runs (ids or names)."
+        },
+        "url": {
+          "name": "Home Assistant URL",
+          "description": "The address the hub calls. Defaults to Home Assistant's local URL."
+        }
+      }
+    },
+    "remove_remote": {
+      "name": "Remove remote",
+      "description": "Forget a SofaBaton remote. Its devices stay on the hub.",
+      "fields": {
+        "id": {
+          "name": "Id",
+          "description": "The remote's id."
+        }
+      }
+    },
+    "create_hub_devices": {
+      "name": "Create devices on hub",
+      "description": "Put a virtual device on the remote's hub for each piece of equipment its rooms use, with every command calling Theater Assistant. Run again to update them; activities are left alone.",
+      "fields": {
+        "remote": {
+          "name": "Remote",
+          "description": "The remote's id."
+        }
+      }
     }
   }
 }

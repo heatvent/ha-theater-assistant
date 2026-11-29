@@ -1,0 +1,137 @@
+"""SofaBaton bridge: virtual devices on a hub, and their commands."""
+
+from __future__ import annotations
+
+import asyncio
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.theater_assistant import engine as engine_module
+from custom_components.theater_assistant import hub as bridge
+from custom_components.theater_assistant import webhook_id
+
+from .test_engine import engine, settle, world  # noqa: F401  (fixture)
+from .world import LR_CUBE, LR_MUSIC, LR_RX, MATRIX, OUT, TH_CUBE, TV, World
+
+REMOTE = "lr_remote"
+
+
+def _use_remote(world: World, rooms: list[str]) -> None:
+    engine(world).remotes = {REMOTE: {"id": REMOTE, "name": "LR remote", "rooms": rooms}}
+
+
+async def _hub(world: World, device: str, command: str, arg: str | None = None, output: str | None = None) -> None:
+    await engine(world).async_hub_command(REMOTE, device, output, command, arg)
+
+
+async def test_living_room_virtual_devices(hass: HomeAssistant, world: World) -> None:
+    devices = {d.key: d for d in bridge.bridge_devices(None, engine(world).house, ["living_room"])}
+    assert list(devices)[0] == "matrix.out_4"  # the matrix comes first: route before power
+    matrix = devices["matrix.out_4"]
+    assert matrix.name == "Matrix Living Room"
+    assert [c.name for c in matrix.commands] == [
+        "Power On", "Power Off", "Theater Fire TV", "Living Room Fire TV", "Blu-ray",
+    ]
+    assert matrix.input_ids == [3, 4, 5]
+    receiver = devices["lr_receiver"]
+    assert [c.name for c in receiver.commands] == [
+        "Power On", "Power Off", "FIRE TV", "Volume Up", "Volume Down", "Mute",
+    ]
+    assert [c.command for c in devices["lr_tv"].commands][:2] == [bridge.CMD_POWER_ON, bridge.CMD_POWER_OFF]
+    assert {"lr_fire_tv", "theater_fire_tv", "blu_ray"} <= set(devices)
+    for bridge_device in devices.values():
+        assert len(bridge_device.name) <= bridge.NAME_MAX
+
+
+def test_hub_names_are_accepted_by_the_hub() -> None:
+    assert bridge.hub_name("Plex PC (troubleshooting)") == "Plex PC troubleshoot"
+    assert bridge.hub_name("Matrix → Living Room") == "Matrix Living Room"
+    assert bridge.hub_name("Theater + Bar") == "Theater and Bar"
+
+
+def test_command_url_round_trip() -> None:
+    device = bridge.BridgeDevice("matrix.out_4", "Matrix Living Room", "matrix", "out_4")
+    cmd = bridge.BridgeCommand("Blu-ray", bridge.CMD_INPUT, "in_4")
+    url = bridge.command_url("http://ha.local", "hook", REMOTE, device, cmd)
+    assert url.startswith("http://ha.local/api/webhook/hook?")
+    query = dict(p.split("=") for p in url.split("?")[1].split("&"))
+    assert bridge.parse_command(query) == (REMOTE, "matrix", "out_4", bridge.CMD_INPUT, "in_4")
+
+
+async def test_hub_input_routes_the_matrix_output(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["living_room"])
+    world.set(MATRIX, "on")
+    world.set(OUT[4], "Theater Fire TV Cube")
+    await _hub(world, "matrix", bridge.CMD_INPUT, "in_2", "out_4")
+    assert world.state(OUT[4]) == "Living Room Fire TV Cube"
+    run = engine(world).history["living_room"][-1]
+    assert run.kind == "hub"
+
+
+async def test_hub_input_on_the_receiver_takes_it_from_music(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["living_room"])
+    world.set(LR_MUSIC, "playing")
+    world.set(LR_RX, "on", source="FIRE TV")
+    await _hub(world, "lr_receiver", bridge.CMD_INPUT, "fire_tv")
+    assert world.sent("media_player.turn_off", LR_MUSIC) == [{}]
+    assert world.sent("media_player.select_source", LR_RX) == [{"source": "FIRE TV"}]
+
+
+async def test_hub_power_off_keeps_what_another_room_uses(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    monkeypatch.setattr(engine_module, "HUB_OFF_SETTLE_SEC", 0.05)
+    _use_remote(world, ["living_room"])
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("living_room", "Theater Fire TV Cube")
+    for device in ("lr_tv", "lr_receiver", "matrix", "theater_fire_tv"):
+        await _hub(world, device, bridge.CMD_POWER_OFF)
+    await asyncio.sleep(0.3)
+    await settle(hass)
+    assert world.state(TV["living_room"]) == "off"
+    assert world.state(LR_RX) == "off"
+    assert world.state(TV["theater"]) == "on"
+    assert world.state(TH_CUBE) != "off"  # the Theater still watches it
+    assert world.state(MATRIX) == "on"
+
+
+async def test_hub_power_off_turns_off_what_nothing_else_uses(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    monkeypatch.setattr(engine_module, "HUB_OFF_SETTLE_SEC", 0.05)
+    _use_remote(world, ["living_room"])
+    world.watching("living_room", "Living Room Fire TV Cube")
+    for device in ("matrix", "lr_tv", "lr_receiver", "lr_fire_tv"):
+        await _hub(world, device, bridge.CMD_POWER_OFF)
+    await asyncio.sleep(0.3)
+    await settle(hass)
+    assert world.state(TV["living_room"]) == "off"
+    assert world.state(LR_RX) == "off"
+    assert world.state(LR_CUBE) == "off"
+    assert world.state(MATRIX) == "off"
+
+
+async def test_hub_volume_and_mute_go_to_the_receiver(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["living_room"])
+    world.set(LR_RX, "on", is_volume_muted=False)
+    await _hub(world, "lr_receiver", bridge.CMD_VOLUME_UP)
+    await _hub(world, "lr_receiver", bridge.CMD_MUTE)
+    assert len(world.sent("media_player.volume_up", LR_RX)) == 1
+    assert world.sent("media_player.volume_mute", LR_RX) == [{"is_volume_muted": True}]
+
+
+async def test_webhook_runs_the_command(hass: HomeAssistant, world: World, hass_client_no_auth) -> None:
+    _use_remote(world, ["living_room"])
+    world.set(MATRIX, "on")
+    world.set(OUT[4], "Theater Fire TV Cube")
+    client = await hass_client_no_auth()
+    hook = webhook_id(world.entry)
+    resp = await client.post(f"/api/webhook/{hook}?r={REMOTE}&d=matrix&o=out_4&c=input&a=in_2")
+    assert resp.status == 200
+    for _ in range(50):
+        if world.state(OUT[4]) == "Living Room Fire TV Cube":
+            break
+        await asyncio.sleep(0.02)
+    assert world.state(OUT[4]) == "Living Room Fire TV Cube"
+    bad = await client.post(f"/api/webhook/{hook}?d=matrix&c=explode")
+    assert bad.status == 400
