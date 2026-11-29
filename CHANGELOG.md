@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.4 - 2026-11-29
+
+- **A hub's Power On is sent in the background**, so the hub's next command runs at once. A Fire TV's turn_on goes over ADB and took about 2.8 s, holding up the whole start when it came first.
+- **Power On isn't sent twice.** A device told to turn on less than its warmup ago that doesn't report "on" yet (a Bravia TV a few seconds late) is waited for instead of being sent Power On again. Once it has come up, a later Power On (it was turned off again) is sent as usual.
+
 ## 1.5.3 - 2026-11-29
 
 - **Faster hub starts.** A hub's Power On is now sent and the next command runs straight away, so devices boot together instead of one after another. The device's next step (its input) is what waits for it to be ready, so the order still holds: the TV is on HDMI 3 before the receiver's Power On runs. A device with a settle time (the matrix) still gets it before it is routed, counted from when Power On was sent. In the activity, put the source's Power On right after the matrix input, so it boots alongside the TV. Living Room Fire TV took 16 s on 1.5.2.

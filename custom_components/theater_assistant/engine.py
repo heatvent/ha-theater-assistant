@@ -553,31 +553,49 @@ class Engine:
                     lambda: not self.device_busy(device), device.power["busy"]["timeout"]
                 )
             was_on = self.device_on(device)
+            sent_at = self._powered_at.get(device.id)
             if was_on:
                 run.step(device.id, "power on", "already")
+            elif sent_at is not None and time.monotonic() - sent_at < device.power["warmup"]:
+                # Told to turn on moments ago and still starting (a TV reports "on"
+                # a few seconds late): don't send it twice, wait for it below.
+                run.step(device.id, "power on", "pending", f"sent {time.monotonic() - sent_at:.1f} s ago")
+            elif wait:
+                await self._send_power_on(device, run)
             else:
-                for spec in device.power.get("on") or self._default_power(device, True):
-                    await self._step(run, device.id, "power on", self._call(device, spec))
-                run.step(device.id, "power on", "sent")
+                # A hub's Power On: send in the background (a Fire TV's turn_on over
+                # ADB takes seconds) and let the hub's next command run.
                 self._powered_at[device.id] = time.monotonic()
-                for spec in device.power.get("on_extra", []):
-                    if await self._step(run, device.id, "power on extra", self._call(device, spec)):
-                        run.step(device.id, "power on extra", "sent", self._describe(spec))
+                task = self.hass.async_create_task(self._send_power_on(device, run))
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
             if not wait:
                 return
             if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
                 run.step(device.id, "ready", "timeout", f"{device.power['warmup']:.0f} s")
-            elif device.power.get("settle") and device.id in self._powered_at:
-                # A device that needs a moment after power-on (the matrix ignores
-                # routes at first): the rest of it, however it was turned on.
-                left = device.power["settle"] - (time.monotonic() - self._powered_at[device.id])
-                if left > 0:
-                    await asyncio.sleep(left)
+            else:
+                if device.power.get("settle") and device.id in self._powered_at:
+                    # A device that needs a moment after power-on (the matrix ignores
+                    # routes at first): the rest of it, however it was turned on.
+                    left = device.power["settle"] - (time.monotonic() - self._powered_at[device.id])
+                    if left > 0:
+                        await asyncio.sleep(left)
+                # It came up: a later power-on (it was turned off again) is sent anew.
+                self._powered_at.pop(device.id, None)
             if self.device_degraded(device):
                 run.step(device.id, "ready", "degraded")
                 self.degraded_devices[device.id] = "degraded after power on"
             else:
                 self.degraded_devices.pop(device.id, None)
+
+    async def _send_power_on(self, device: Device, run: Run) -> None:
+        self._powered_at[device.id] = time.monotonic()
+        for spec in device.power.get("on") or self._default_power(device, True):
+            await self._step(run, device.id, "power on", self._call(device, spec))
+        run.step(device.id, "power on", "sent")
+        for spec in device.power.get("on_extra", []):
+            if await self._step(run, device.id, "power on extra", self._call(device, spec)):
+                run.step(device.id, "power on extra", "sent", self._describe(spec))
 
     async def _power_off(self, device: Device, run: Run) -> None:
         async with self._locks[device.id]:
