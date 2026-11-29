@@ -35,7 +35,7 @@ async def test_living_room_virtual_devices(hass: HomeAssistant, world: World) ->
     assert matrix.input_ids == [3, 4, 5]
     receiver = devices["lr_receiver"]
     assert [c.name for c in receiver.commands] == [
-        "Power On", "Power Off", "FIRE TV", "Volume Up", "Volume Down", "Mute",
+        "Power On", "Power Off", "FIRE TV", "Volume Up", "Volume Down", "Mute", "Volume 0",
     ]
     assert [c.command for c in devices["lr_tv"].commands][:2] == [bridge.CMD_POWER_ON, bridge.CMD_POWER_OFF]
     assert {"lr_fire_tv", "theater_fire_tv", "blu_ray"} <= set(devices)
@@ -195,3 +195,12 @@ async def test_power_on_is_not_sent_twice_while_starting(hass: HomeAssistant, wo
     await _hub(world, "lr_tv", bridge.CMD_INPUT, "hdmi_3")
     assert len(world.sent("media_player.turn_on", TV["living_room"])) == 1
     assert world.sent("media_player.select_source", TV["living_room"])
+
+
+async def test_hub_volume_0_sets_the_level(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["bar"])
+    world.watching("bar", "Theater Fire TV Cube")
+    await _hub(world, "bar_tv", bridge.CMD_VOLUME_SET, "0")
+    assert world.sent("media_player.volume_set", TV["bar"]) == [{"volume_level": 0.0}]
+    names = [c.name for d in bridge.bridge_devices(None, engine(world).house, ["bar"]) if d.key == "bar_tv" for c in d.commands]
+    assert "Volume 0" in names

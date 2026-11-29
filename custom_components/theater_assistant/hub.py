@@ -37,8 +37,11 @@ CMD_INPUT = "input"
 CMD_VOLUME_UP = "volume_up"
 CMD_VOLUME_DOWN = "volume_down"
 CMD_MUTE = "mute"
+CMD_VOLUME_SET = "volume_set"  # arg: level in percent, e.g. "0"
 CMD_KEY = "key"
-COMMANDS = (CMD_POWER_ON, CMD_POWER_OFF, CMD_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE, CMD_KEY)
+COMMANDS = (
+    CMD_POWER_ON, CMD_POWER_OFF, CMD_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE, CMD_VOLUME_SET, CMD_KEY,
+)
 
 # Keys for a source whose remote is an Android TV / Fire TV remote entity.
 ANDROIDTV_KEYS: list[tuple[str, str]] = [
@@ -176,6 +179,8 @@ def bridge_devices(
                 BridgeCommand("Volume Up", CMD_VOLUME_UP),
                 BridgeCommand("Volume Down", CMD_VOLUME_DOWN),
                 BridgeCommand("Mute", CMD_MUTE),
+                # A fixed level an activity can start at (a step in the SofaBaton app).
+                BridgeCommand("Volume 0", CMD_VOLUME_SET, "0"),
             ]
         if device.role == ROLE_SOURCE and _is_androidtv_remote(hass, device):
             bridge.commands += [BridgeCommand(n, CMD_KEY, k) for n, k in ANDROIDTV_KEYS]
