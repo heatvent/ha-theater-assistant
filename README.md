@@ -123,6 +123,14 @@ Theater Assistant has no remote setup of its own. It only provides the entities 
 
 **2. A remote controls the equipment directly.** A TV remote, or a hub activity sending IR to the receiver, switches inputs without Theater Assistant. That's fine: Theater Assistant works out each room's state from the devices (the TV's input, then the receiver's, then the matrix output), not from what it sent. The room's entities follow, and the next watch or off starts from what is really on.
 
+**SofaBaton hubs, the easy way (1.5).** Instead of writing an automation per button, let Theater Assistant put the equipment on the hub as virtual devices:
+
+1. `theater_assistant.set_remote` with an `id`, the hub (`hub_device`) and the `rooms` it runs.
+2. `theater_assistant.create_hub_devices` with that `id`. Each piece of equipment the rooms use appears on the hub (the matrix once per output, e.g. "Matrix Living Room"), with Power On, Power Off, its inputs, and volume or keys where they apply. Turn on the Sofabaton X **persistent cache** first.
+3. In the SofaBaton app, build each activity from those devices and pick an input for each. Put the matrix first, then the TV, the receiver, and the source last, with **a delay of at least 0.5 s after every step** (the hub drops a command sent right after another).
+
+Each command calls Theater Assistant, which runs it with its usual checks. A Power Off is a release: a device another room or a music zone uses stays on.
+
 **Don't let both do the same job.** If a hub activity powers devices or switches inputs itself, and also asks Theater Assistant to watch, the two fight: a device toggled twice, or an input selected again, which makes some receivers open a menu. So let the hub send only what Theater Assistant can't:
 - **Power or inputs Home Assistant can't control** (e.g. an Xbox with only an IR power toggle): set that device's **Power** to **a SofaBaton hub** (below), so Theater Assistant leaves its power alone.
 - **Everything else** (power, inputs, volume): leave it to Theater Assistant, and have the hub's buttons call the actions above.

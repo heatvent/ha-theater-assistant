@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 - 2026-11-29
+
+- **SofaBaton remotes, first version** (docs/PLAN-remotes.md). Theater Assistant can put a virtual device on a SofaBaton hub for each piece of equipment a remote's rooms use, and carry out their commands. You build activities in the SofaBaton app with those devices, so what each activity does is visible there.
+  - `theater_assistant.set_remote`: a remote is a Sofabaton X hub plus the rooms it runs.
+  - `theater_assistant.create_hub_devices`: creates the virtual devices on that hub (one per matrix output), with every command calling Theater Assistant's webhook directly (not the Sofabaton X listener). Running it again updates them; activities are left alone. Needs the Sofabaton X persistent cache on.
+  - **Commands:** Power On (and wait until ready); an input (power on if needed, switch only if different, then the input's sound mode); Power Off as a **release**, so a device another room or a music zone uses stays on (Power Offs from one hub are released together, and a room whose TV got Power Off doesn't keep anything on); volume and mute (a held key queues at most 3 steps); keys for Fire TV sources.
+  - A receiver input or power-on from a hub takes the receiver from music, like Watch.
+  - Commands from one hub show as a "hub" run in its rooms' last run.
+  - **Build activities with a delay of at least 0.5 s after every step**: the hub drops a command sent right after another.
+- The receiver music takeover in Watch is now a shared step (no change in behaviour).
+
 ## 1.4.3 - 2026-11-29
 
 - **The matrix re-routes before the source and receiver come on.** When a watch has to change a switch's route (the matrix output still on another room's cube), the source it picks and the device behind that output now wait for the route. Before, all devices came up together. The cube woke the Living Room receiver by CEC 3 s before the matrix switched, and the late switch reached an already-on receiver as a new source, popping the Sony's Watch/Listen menu. A route that is already right adds no wait. A wait that would deadlock (the switch already waiting on that device) is skipped.

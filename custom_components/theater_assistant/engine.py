@@ -40,9 +40,16 @@ from .const import (
     SOURCE_OTHER,
 )
 from .graph import Hop, Plan, make_plan
+from . import hub as bridge
 from .model import Device, HouseConfig, Link
 
 _LOGGER = logging.getLogger(__name__)
+
+# SofaBaton bridge: Power Offs from a hub are released together this long after
+# the last one; commands this close together share one run in the room's log.
+HUB_OFF_SETTLE_SEC = 2.0
+HUB_RUN_SEC = 20.0
+HUB_VOLUME_QUEUE = 3
 
 
 def _waits_on(
@@ -179,6 +186,13 @@ class Engine:
         self.fingerprint: str | None = None
         self.room_subentry: dict[str, str | None] = {}
         self._unsub: CALLBACK_TYPE | None = None
+        # SofaBaton bridge (hub.py): remote id -> {id, name, hub_device, rooms}.
+        self.remotes: dict[str, dict[str, Any]] = {}
+        self._hub_off: dict[str, list[str]] = {}  # remote -> devices whose Power Off came in
+        self._hub_off_timers: dict[str, CALLBACK_TYPE] = {}
+        self._hub_runs: dict[str, Run] = {}
+        self._vol_locks: dict[str, asyncio.Lock] = {}
+        self._vol_waiting: dict[str, int] = {}
 
     # Lifecycle and listeners
 
@@ -194,7 +208,7 @@ class Engine:
         self._refresh(fire=False)
 
     async def async_stop(self) -> None:
-        for timers in (self._music_timers, self._hub_timers, self._receiver_timers):
+        for timers in (self._music_timers, self._hub_timers, self._receiver_timers, self._hub_off_timers):
             for cancel in timers.values():
                 cancel()
             timers.clear()
@@ -916,22 +930,7 @@ class Engine:
 
         # 1. Take the room from external users (music, turntable).
         for device in devices.values():
-            for user in device.external_users:
-                if _is_true(self._render(user["active"], self._vars(device))):
-                    name = user.get("player") or user["id"]
-                    if user.get("player"):
-                        try:
-                            service = await self._stop_player(user["player"])
-                        except HomeAssistantError as err:
-                            run.step(device.id, f"take from {name}", "left playing", str(err))
-                        except Exception as err:  # noqa: BLE001
-                            run.step(device.id, f"take from {name}", "failed", str(err))
-                        else:
-                            run.step(device.id, f"take from {name}", "sent", service)
-                    for spec in user["on_take"]:
-                        await self._step(run, device.id, f"take from {name}", self._call(device, spec))
-                    if not user.get("player"):
-                        run.step(device.id, f"take from {name}", "sent")
+            await self._take_external(device, run)
 
         # 2-4. Power, route and extras, each device as soon as it may.
         on_evt = {d: asyncio.Event() for d in devices}
@@ -1017,6 +1016,26 @@ class Engine:
             "degraded: " + ", ".join(run.degraded) if run.degraded else "ok",
         )
         return run
+
+    async def _take_external(self, device: Device, run: Run) -> None:
+        """Stop the device's active external users (music, turntable)."""
+        for user in device.external_users:
+            if not _is_true(self._render(user["active"], self._vars(device))):
+                continue
+            name = user.get("player") or user["id"]
+            if user.get("player"):
+                try:
+                    service = await self._stop_player(user["player"])
+                except HomeAssistantError as err:
+                    run.step(device.id, f"take from {name}", "left playing", str(err))
+                except Exception as err:  # noqa: BLE001
+                    run.step(device.id, f"take from {name}", "failed", str(err))
+                else:
+                    run.step(device.id, f"take from {name}", "sent", service)
+            for spec in user["on_take"]:
+                await self._step(run, device.id, f"take from {name}", self._call(device, spec))
+            if not user.get("player"):
+                run.step(device.id, f"take from {name}", "sent")
 
     def _guarded(self, device: Device) -> bool:
         """A device Home Assistant powers and can see is off."""
@@ -1354,3 +1373,140 @@ class Engine:
         await self._release([device_id], None, run)
         run.finished = True
         return run
+
+    # SofaBaton bridge: a command from one of a hub's virtual devices (hub.py).
+    # The hub runs the activity (which devices, which inputs, in what order); each
+    # command is carried out here with the usual checks. Power Off is a release.
+
+    def hub_rooms(self, remote: str) -> list[str]:
+        rooms = (self.remotes.get(remote) or {}).get("rooms") or []
+        return [r for r in rooms if r in self.house.rooms]
+
+    def _hub_run(self, remote: str) -> Run:
+        """One run per burst of commands from a hub, shown on each of its rooms."""
+        run = self._hub_runs.get(remote)
+        if run is not None and time.monotonic() - run.started < HUB_RUN_SEC:
+            return run
+        rooms = self.hub_rooms(remote)
+        name = (self.remotes.get(remote) or {}).get("name") or remote
+        run = Run(rooms[0] if rooms else remote, "hub", None)
+        run.step("hub", "commands from", "received", name)
+        self._hub_runs[remote] = run
+        for room_id in rooms:
+            self.history[room_id].append(run)
+        return run
+
+    async def async_hub_command(
+        self, remote: str, device_id: str, output: str | None, command: str, arg: str | None
+    ) -> None:
+        device = self.house.devices.get(device_id)
+        if device is None:
+            _LOGGER.warning("Hub command for unknown device %s (%s)", device_id, command)
+            return
+        for room_id in self.hub_rooms(remote):
+            # The hub is driving these rooms now: no "keep on" after an earlier watch.
+            self._guards.pop(room_id, None)
+        if command == bridge.CMD_POWER_OFF:
+            self._queue_hub_off(remote, device_id)
+            return
+        if command in (bridge.CMD_VOLUME_UP, bridge.CMD_VOLUME_DOWN):
+            await self._hub_volume(device, command == bridge.CMD_VOLUME_UP)
+            return
+        if command == bridge.CMD_MUTE:
+            await self._hub_mute(device)
+            return
+        if command == bridge.CMD_KEY:
+            remote_entity = device.entities.get("remote")
+            if remote_entity and arg:
+                await self.hass.services.async_call(
+                    "remote", "send_command", {"command": arg}, target={"entity_id": remote_entity}
+                )
+            return
+        run = self._hub_run(remote)
+        if command == bridge.CMD_POWER_ON:
+            await self._take_external(device, run)
+            await self._power_on(device, run)
+        elif command == bridge.CMD_INPUT:
+            if not arg or arg not in device.inputs:
+                run.step(device.id, f"input {arg}", "failed", "no such input")
+                return
+            if device.per_output_select and output not in device.outputs:
+                run.step(device.id, f"input {arg}", "failed", f"no output {output!r}")
+                return
+            await self._take_external(device, run)
+            await self._power_on(device, run)
+            await self._set_input(device, Hop(device.id, arg, output), run)
+            await self._extras(device, arg, run)
+        run.duration = round(time.monotonic() - run.started, 1)
+        self._notify()
+
+    def _queue_hub_off(self, remote: str, device_id: str) -> None:
+        """Power Offs from one hub are released together once they stop coming in."""
+        pending = self._hub_off.setdefault(remote, [])
+        if device_id not in pending:
+            pending.append(device_id)
+        if cancel := self._hub_off_timers.pop(remote, None):
+            cancel()
+
+        @callback
+        def fire(_now: Any) -> None:
+            self._hub_off_timers.pop(remote, None)
+            task = self.hass.async_create_task(self._hub_off_now(remote))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+
+        self._hub_off_timers[remote] = async_call_later(self.hass, HUB_OFF_SETTLE_SEC, fire)
+
+    async def _hub_off_now(self, remote: str) -> None:
+        devices = self._hub_off.pop(remote, [])
+        if not devices:
+            return
+        run = self._hub_run(remote)
+        # A room whose display got Power Off is going off: it doesn't keep anything on.
+        going = [r for r in self.hub_rooms(remote) if self.house.rooms[r].display in devices]
+        for room_id in going:
+            self._guards.pop(room_id, None)
+            self._last_plan.pop(room_id, None)
+            self.starting.discard(room_id)
+        self.stopping.update(going)
+        self._notify()
+        try:
+            await self._release(devices, None, run)
+        finally:
+            self.stopping.difference_update(going)
+        run.duration = round(time.monotonic() - run.started, 1)
+        self._notify()
+
+    async def _hub_volume(self, device: Device, up: bool) -> None:
+        """One step per press. A held key repeats faster than a receiver steps:
+        at most a few presses wait, the rest are dropped."""
+        if self._vol_waiting.get(device.id, 0) >= HUB_VOLUME_QUEUE:
+            return
+        self._vol_waiting[device.id] = self._vol_waiting.get(device.id, 0) + 1
+        lock = self._vol_locks.setdefault(device.id, asyncio.Lock())
+        try:
+            async with lock:
+                entity = device.volume or device.main
+                await self.hass.services.async_call(
+                    "media_player",
+                    "volume_up" if up else "volume_down",
+                    {},
+                    target={"entity_id": entity},
+                    blocking=True,
+                )
+        except HomeAssistantError as err:
+            _LOGGER.warning("%s: volume %s failed: %s", device.name, "up" if up else "down", err)
+        finally:
+            self._vol_waiting[device.id] -= 1
+
+    async def _hub_mute(self, device: Device) -> None:
+        entity = device.volume or device.main
+        state = self.hass.states.get(entity or "")
+        muted = bool(state is not None and state.attributes.get("is_volume_muted"))
+        await self.hass.services.async_call(
+            "media_player",
+            "volume_mute",
+            {"is_volume_muted": not muted},
+            target={"entity_id": entity},
+            blocking=True,
+        )

@@ -106,6 +106,8 @@ class World:
                 "volume_set",
                 "media_play_pause",
                 "unjoin",
+                "volume_up",
+                "volume_down",
             ):
                 self.hass.services.async_register(domain, service, self._handle)
         for name, rx in (("living_room_receiver_playing", LR_RX), ("theater_receiver_playing", TH_RX)):

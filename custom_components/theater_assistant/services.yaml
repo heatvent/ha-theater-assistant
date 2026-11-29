@@ -47,3 +47,36 @@ import_config:
       selector: {text: {multiline: true}}
     config:
       selector: {object: {}}
+set_remote:
+  fields:
+    id:
+      required: true
+      example: living_room_remote
+      selector: {text: {}}
+    name:
+      example: Living Room remote
+      selector: {text: {}}
+    hub_device:
+      required: true
+      selector:
+        device:
+          integration: sofabaton_x1s
+    rooms:
+      required: true
+      example: [living_room]
+      selector: {object: {}}
+    url:
+      example: http://192.168.1.10:8123
+      selector: {text: {}}
+remove_remote:
+  fields:
+    id:
+      required: true
+      example: living_room_remote
+      selector: {text: {}}
+create_hub_devices:
+  fields:
+    remote:
+      required: true
+      example: living_room_remote
+      selector: {text: {}}
