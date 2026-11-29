@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.2 - 2026-11-29
+
+- **Hub commands run in the activity's order.** Power On and input commands from one hub now run one at a time, each after the last has finished (a TV once it is ready), like Watch. Before, they ran as they arrived: in the first live run the Living Room receiver came on and switched input while the TV was still starting, against the "TV on HDMI 3 before the receiver" rule that keeps the Sony Watch/Listen menu away. A Power Off batch waits for a start still running. Volume, mute and keys don't wait.
+
 ## 1.5.1 - 2026-11-29
 
 - **`create_hub_devices` never takes over another kind of device.** Only an IP device of the same name counts as one to update; if the hub has an IR or Bluetooth device with a virtual device's name (a hub's Bluetooth "Living Room Fire TV"), nothing is created and the error names it.
