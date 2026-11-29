@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.3 - 2026-11-29
+
+- **Faster hub starts.** A hub's Power On is now sent and the next command runs straight away, so devices boot together instead of one after another. The device's next step (its input) is what waits for it to be ready, so the order still holds: the TV is on HDMI 3 before the receiver's Power On runs. A device with a settle time (the matrix) still gets it before it is routed, counted from when Power On was sent. In the activity, put the source's Power On right after the matrix input, so it boots alongside the TV. Living Room Fire TV took 16 s on 1.5.2.
+
 ## 1.5.2 - 2026-11-29
 
 - **Hub commands run in the activity's order.** Power On and input commands from one hub now run one at a time, each after the last has finished (a TV once it is ready), like Watch. Before, they ran as they arrived: in the first live run the Living Room receiver came on and switched input while the TV was still starting, against the "TV on HDMI 3 before the receiver" rule that keeps the Sony Watch/Listen menu away. A Power Off batch waits for a start still running. Volume, mute and keys don't wait.

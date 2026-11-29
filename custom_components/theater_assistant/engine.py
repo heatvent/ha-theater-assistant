@@ -194,6 +194,7 @@ class Engine:
         self._vol_locks: dict[str, asyncio.Lock] = {}
         self._vol_waiting: dict[str, int] = {}
         self._hub_locks: dict[str, asyncio.Lock] = {}  # remote -> power/input in order
+        self._powered_at: dict[str, float] = {}  # device -> when we last sent power on
 
     # Lifecycle and listeners
 
@@ -539,7 +540,9 @@ class Engine:
         domain = main.split(".")[0]
         return [{"action": f"{domain}.turn_{'on' if on else 'off'}", "target": "main"}]
 
-    async def _power_on(self, device: Device, run: Run) -> None:
+    async def _power_on(self, device: Device, run: Run, *, wait: bool = True) -> None:
+        """Turn on if off. With wait=False (a hub's Power On) the command is sent and
+        this returns; the device's next step (its input) waits for it to be ready."""
         if device.never_power:
             run.step(device.id, "power on", "manual" if not device.power.get("never_power") else "skipped")
             return
@@ -556,13 +559,20 @@ class Engine:
                 for spec in device.power.get("on") or self._default_power(device, True):
                     await self._step(run, device.id, "power on", self._call(device, spec))
                 run.step(device.id, "power on", "sent")
+                self._powered_at[device.id] = time.monotonic()
                 for spec in device.power.get("on_extra", []):
                     if await self._step(run, device.id, "power on extra", self._call(device, spec)):
                         run.step(device.id, "power on extra", "sent", self._describe(spec))
+            if not wait:
+                return
             if not await self._wait(lambda: self.device_ready(device), device.power["warmup"]):
                 run.step(device.id, "ready", "timeout", f"{device.power['warmup']:.0f} s")
-            elif not was_on and device.power.get("settle"):
-                await asyncio.sleep(device.power["settle"])
+            elif device.power.get("settle") and device.id in self._powered_at:
+                # A device that needs a moment after power-on (the matrix ignores
+                # routes at first): the rest of it, however it was turned on.
+                left = device.power["settle"] - (time.monotonic() - self._powered_at[device.id])
+                if left > 0:
+                    await asyncio.sleep(left)
             if self.device_degraded(device):
                 run.step(device.id, "ready", "degraded")
                 self.degraded_devices[device.id] = "degraded after power on"
@@ -1431,8 +1441,10 @@ class Engine:
         async with lock:
             run = self._hub_run(remote)
             if command == bridge.CMD_POWER_ON:
+                # Send and move on, so devices boot together; the device's input
+                # step (next in the activity) waits for it to be ready.
                 await self._take_external(device, run)
-                await self._power_on(device, run)
+                await self._power_on(device, run, wait=False)
             elif command == bridge.CMD_INPUT:
                 if not arg or arg not in device.inputs:
                     run.step(device.id, f"input {arg}", "failed", "no such input")
