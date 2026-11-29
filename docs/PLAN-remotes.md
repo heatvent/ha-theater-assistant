@@ -25,10 +25,15 @@ Two test Wi-Fi devices (a receiver and a matrix output) on the Living Room hub, 
 | **The hub drops a command fired right after another one.** With 0 s between steps, one input was lost every time; with 2 s between steps, all four commands arrived in order. | Runs at 12:28 and 12:47 (receiver input missing) vs 12:59 (all arrived). |
 | Commands must go **straight to Home Assistant** (an HA webhook). Through the Sofabaton X integration's own listener (port 8060), input commands were lost ("request timed out from 192.168.68.143"). | First pilot round; also the 11-28 "Power On but never the input" incidents that the LR fallback automation papers over. |
 | The activity select reports the new activity **partway through** the sequence, before the last inputs. | 13:00:01.7 activity change, 13:00:02.5 last input. |
-| The SofaBaton app lets you choose an input per device that has inputs (not, e.g., a Fire TV). Building the activity in the app stores it correctly; the integration's `device_to_activity` action lost the first device's input when a second device was added. | User; Control Panel shows "TA Test Receiver (Input FIRE TV), TA Test Matrix (Out4 In1)". |
+| The SofaBaton app lets you choose an input per device that has inputs (not, e.g., a Fire TV). The integration's `device_to_activity` action stores them the same way. | Control Panel: "TA Test Receiver (Input FIRE TV), TA Test Matrix (Out4 In1)", built both ways. |
+| **0.5 s between steps is enough**: every command arrived, in step order, on 3 of 3 starts. | 13:22 runs. The Control Panel's delay field takes fractions. |
+| A device can have **more than 10 commands**: `set_wifi_command` without a `command_id` adds one, and it fires. | 11th command "Key Back" reached Home Assistant. |
+| A command whose address doesn't answer is **skipped**; the rest of the activity still runs on time. | Power On aimed at a closed port; the other three arrived. |
+| The **physical remote** starts an activity with exactly the same commands. Quick presses all arrive (5 of 5); a held key repeats after 0.5 s, then about 10 per second, none lost. | 13:52, Living Room remote. |
+| Commands sent with **no gap at all** are dropped (1 of 5 arrived); 0.1 s apart, all arrive. | `remote.send_command` from Home Assistant. |
 
 Two rules follow, and the design depends on both:
-1. **Every step of an activity needs a delay** (2 s worked; the shortest safe value is not tested).
+1. **Every step of an activity needs a delay of at least 0.5 s.**
 2. **Every virtual-device command calls Home Assistant directly**, never the integration's listener.
 
 ## 3. Virtual devices
@@ -50,7 +55,7 @@ Inputs are only the ones wired in Theater Assistant, named as in Theater Assista
 - `create_wifi_device` (name, commands, which is Power On / Power Off, which are inputs);
 - then `set_wifi_command` for each command, to set its URL and body (this needs the integration's **persistent cache** turned on; Theater Assistant checks and says so).
 
-`create_wifi_device` allows 10 commands. That fits a TV, a receiver and a matrix output; a source with keys needs more (§8).
+`create_wifi_device` takes up to 10 commands; more are added afterwards with `set_wifi_command` (no `command_id`), which the pilot confirmed works.
 
 ## 4. What Theater Assistant does with each command
 
@@ -59,7 +64,7 @@ Inputs are only the ones wired in Theater Assistant, named as in Theater Assista
 | Power On | Turn the device on if it's off, and wait until it's ready (a TV until it reports inputs). Already on: nothing. |
 | Input X | Make sure it's on; read the current input and switch only if different; then per-input extras (the receiver's sound mode). For a matrix output: route it. |
 | Power Off | **Release**, not a blind off: turn it off unless another room or a music zone is using it (logged "kept, used by theater"). |
-| Volume / Mute | To the device. |
+| Volume / Mute | To the device. A held key arrives about 10 times a second: each press is one step, and presses that arrive while one is still being sent are merged into the next. |
 | Keys | To the device's remote entity. |
 
 Commands are carried out as they arrive. Theater Assistant keeps working out each room's state from the devices (TV input → receiver input → matrix output → source), as now, so rooms, `media_player.ta_<room>`, the kiosk and the music hand-off keep working whoever drives the equipment.
@@ -77,10 +82,10 @@ The hub sends commands in the activity's order, so the order the user builds mat
 3. Receiver: Power On, then its input.
 4. Source: Power On.
 
-with a delay after every step.
+with a delay of at least 0.5 s after every step (an 8-step activity takes about 4 s).
 
 Theater Assistant also **checks each activity** (it can read activities through the integration, §6) and warns, per activity:
-- a step without a delay (or under the tested minimum);
+- a step without a delay, or under 0.5 s;
 - a receiver or source powered on before the matrix output's input step;
 - a Theater Assistant device powered by something other than its virtual device (e.g. an IR receiver device in the same activity), which would fight;
 - a device used by two activities on two hubs with different inputs at the same time (informational).
@@ -106,18 +111,24 @@ Per hub, one at a time, with the old setup kept until the new one is tested:
 
 The Xbox stays an IR device on the Theater hub (its power is an IR toggle); Theater Assistant already treats its power as the hub's.
 
-## 8. Open questions (test before building)
+## 8. Questions
 
-- **Shortest safe delay** between steps (2 s worked; try 1 s and 0.5 s). Long activities add up: 8 steps × 2 s = 16 s.
-- **More than 10 commands** on a device: does `set_wifi_command` without a `command_id` add an 11th to a `create_wifi_device` device, and does it stay usable as an input?
-- **Physical remote** starting an activity sends the same commands as starting it from Home Assistant (expected, not tested).
-- **What the hub does on an HTTP error or a slow reply.** Theater Assistant must answer at once (200) and do the work afterwards.
+Answered by the tests on 2026-11-29 (§2):
+- **Shortest safe delay:** 0.5 s.
+- **More than 10 commands:** yes, added with `set_wifi_command`.
+- **Physical remote:** same commands as starting from Home Assistant; quick and held keys all arrive.
+- **Home Assistant not answering:** that command is skipped, the rest of the activity carries on. Theater Assistant should still answer at once (200) and do the work afterwards, so a slow device never holds the hub.
+- **Fast presses:** fine from the remote; only commands with no gap at all are dropped.
+
+Still open:
+- **Shorter than 0.5 s** (0.25 s) was not tried.
+- **A slow reply** (an address that accepts the connection and never answers), as opposed to one that refuses it, was not tried.
 - **Fire TV cubes**: they are Bluetooth devices on the hubs today (keys with no lag). Keep them as they are for keys, and add a virtual device only for power, so sharing and release are respected? Or keys over IP too?
-- **Volume buttons**: bound to the virtual receiver's Volume Up/Down. Is the 2 s rule only for activity steps, or do quick volume presses get dropped too?
 - **The integration's format.** Reading activities uses the Sofabaton X export (`export_snapshot`, schema 4), a third-party format that can change; the check in §5 should fail softly when it does.
+- **The integration's write actions** fail once on a device just created ("This device changed on the hub after you loaded it"); the second try works. Theater Assistant should retry once.
 
 ## 9. Not in this plan
 
-- Building activities from Theater Assistant (the integration's `device_to_activity` action lost inputs in the pilot).
+- Building activities from Theater Assistant. The integration's `device_to_activity` action works (§2), so a later version could offer "create a starter activity" with the recommended order and delays; for now the user builds them in the app, where they can see them.
 - IR devices on the hub (unchanged).
 - Remotes other than SofaBaton. The same idea fits any hub that can call a URL per command; Theater Assistant's webhook is not SofaBaton-specific.
