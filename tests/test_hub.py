@@ -95,6 +95,24 @@ async def test_hub_power_off_keeps_what_another_room_uses(
     assert world.state(MATRIX) == "on"
 
 
+async def test_hub_power_off_before_the_route_change_is_retried(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    """The hub sends the old source's Power Off before the step that moves the room
+    off it: kept at first, then released once the room no longer uses it."""
+    monkeypatch.setattr(engine_module, "HUB_OFF_SETTLE_SEC", 0.05)
+    _use_remote(world, ["living_room"])
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await _hub(world, "lr_fire_tv", bridge.CMD_POWER_OFF)
+    await asyncio.sleep(0.3)
+    await settle(hass)
+    assert world.state(LR_CUBE) != "off"  # still on the room's path
+    await _hub(world, "matrix", bridge.CMD_INPUT, "in_4", "out_4")
+    await settle(hass)
+    assert world.state(OUT[4]) != "Living Room Fire TV Cube"
+    assert world.state(LR_CUBE) == "off"
+
+
 async def test_hub_power_off_turns_off_what_nothing_else_uses(
     hass: HomeAssistant, world: World, monkeypatch
 ) -> None:
