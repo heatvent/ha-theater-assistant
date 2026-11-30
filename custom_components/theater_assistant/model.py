@@ -69,6 +69,9 @@ POWER_SCHEMA = vol.Schema(
             }
         ),
         vol.Optional("unroute_on_release", default=False): bool,
+        # Shared equipment (a matrix, a source) that is on while no room or music uses
+        # it is turned off after a while; false leaves it alone.
+        vol.Optional("unused_off"): bool,
     }
 )
 

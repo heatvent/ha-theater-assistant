@@ -12,6 +12,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 import logging
 import re
 import time
@@ -20,7 +21,11 @@ from typing import Any
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.components.media_player import MediaPlayerEntityFeature
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.helpers.template import Template
 
 from .const import (
@@ -87,6 +92,10 @@ HUB_OFF_SEC = 15
 # has stayed off this long, what its path used is released like a room off.
 OUTSIDE_OFF_SEC = 30
 OUTSIDE_OFF_IGNORE_SEC = 60  # after Theater Assistant itself turned the room off
+# Shared equipment (a matrix, a source) on while nothing uses it, e.g. woken over
+# HDMI by a Blu-ray going to standby, is turned off after this long.
+UNUSED_OFF_SEC = 300
+UNUSED_CHECK_SEC = 60
 HUB_OFF = "Powered Off"
 _HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
 # A receiver that comes on by itself gets its sound mode again after this long.
@@ -191,6 +200,9 @@ class Engine:
         self._outside_off: dict[str, tuple[CALLBACK_TYPE, list[str]]] = {}
         # room -> when Theater Assistant last turned it off (its TV may report off later)
         self._ta_off_at: dict[str, float] = {}
+        self._unused_since: dict[str, float] = {}  # device -> on and unused since
+        self._unused_unsub: CALLBACK_TYPE | None = None
+        self.house_runs: deque[Run] = deque(maxlen=RUN_HISTORY)  # not tied to a room
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
         # subentry (its entities go there).
@@ -221,6 +233,13 @@ class Engine:
                 mem.remember_state(self.hass.states.get(entity_id))
         self._playing = self._music_playing()
         self._refresh(fire=False)
+        self._unused_unsub = async_track_time_interval(
+            self.hass,
+            self._unused_tick,
+            timedelta(seconds=UNUSED_CHECK_SEC),
+            name="theater_assistant unused equipment",
+            cancel_on_shutdown=True,
+        )
 
     async def async_stop(self) -> None:
         for timers in (self._music_timers, self._hub_timers, self._receiver_timers, self._hub_off_timers):
@@ -233,6 +252,9 @@ class Engine:
         if self._unsub:
             self._unsub()
             self._unsub = None
+        if self._unused_unsub:
+            self._unused_unsub()
+            self._unused_unsub = None
         tasks = [*self._room_tasks.values(), *self._background]
         for task in tasks:
             task.cancel()
@@ -898,6 +920,55 @@ class Engine:
         self._hub_timers[room_id] = async_call_later(
             self.hass, HUB_OFF_SEC, callback(lambda _now, r=room_id: self._hub_check(r))
         )
+
+    def unused_off_applies(self, device: Device) -> bool:
+        """Shared equipment Theater Assistant powers and may turn off when unused."""
+        power = device.power
+        return (
+            device.role in (ROLE_SWITCH, ROLE_SOURCE)
+            and power.get("controller", "ha") == "ha"
+            and not device.never_power
+            and not power.get("always_on")
+            and power.get("unused_off", True)
+        )
+
+    @callback
+    def _unused_tick(self, _now: Any = None) -> None:
+        """Turn off shared equipment that has been on with nothing using it."""
+        if self.starting or self.stopping or any(not t.done() for t in self._room_tasks.values()):
+            return  # something is changing; look again next time
+        if any(lock.locked() for lock in self._hub_locks.values()) or self._hub_off:
+            return
+        now = time.monotonic()
+        for device in self.house.devices.values():
+            if not self.unused_off_applies(device):
+                continue
+            unused = (
+                self.device_on_reported(device) is True
+                and not self.device_busy(device)
+                and not self.rooms_using(device.id)
+                and not self.external_users_active(device)
+            )
+            if not unused:
+                self._unused_since.pop(device.id, None)
+                continue
+            since = self._unused_since.setdefault(device.id, now)
+            if now - since < UNUSED_OFF_SEC:
+                continue
+            self._unused_since.pop(device.id, None)
+            task = self.hass.async_create_task(self._unused_release(device.id))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+
+    async def _unused_release(self, device_id: str) -> None:
+        run = Run("house", "unused", None)
+        run.step(device_id, "unused", "seen", f"on with nothing using it for {UNUSED_OFF_SEC // 60} min")
+        await self._release([device_id], None, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        self.house_runs.append(run)
+        _LOGGER.info("%s was on with nothing using it: %s", self.house.devices[device_id].name, run.steps)
+        self._notify()
 
     @callback
     def _watch_outside_off(self, room_id: str, was: Trace) -> None:
