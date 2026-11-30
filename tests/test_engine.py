@@ -59,6 +59,7 @@ def entry_for(config: dict, version: int = 2) -> MockConfigEntry:
 async def world(hass: HomeAssistant, monkeypatch):
     monkeypatch.setattr(engine_module, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(engine_module, "MUTE_RETRY_SEC", 0.01)
+    monkeypatch.setattr(engine_module, "OUTSIDE_OFF_SEC", 0.02)
     import custom_components.theater_assistant as integration
 
     monkeypatch.setattr(integration, "RELOAD_DELAY", 0.05)
@@ -762,6 +763,24 @@ async def test_export_round_trips(hass: HomeAssistant, world: World) -> None:
     assert set(_parse(data).rooms) == {"living_room", "theater", "bar"}
 
 
+async def test_export_and_import_carry_the_remotes(hass: HomeAssistant, world: World) -> None:
+    import yaml as _yaml
+
+    remote = {"id": "lr_remote", "name": "LR remote", "hub_device": "abc123", "rooms": ["living_room"]}
+    hass.config_entries.async_update_entry(world.entry, options={**world.entry.options, "remotes": [remote]})
+    result = await hass.services.async_call(DOMAIN, "export_config", {}, blocking=True, return_response=True)
+    data = _yaml.safe_load(result["yaml"])
+    assert data["remotes"] == [remote]
+    hass.config_entries.async_update_entry(world.entry, options={**world.entry.options, "remotes": []})
+    result = await hass.services.async_call(
+        DOMAIN, "import_config", {"config": data}, blocking=True, return_response=True
+    )
+    await settle(hass)
+    assert result["remotes"] == 1
+    entry = hass.config_entries.async_get_entry(world.entry.entry_id)
+    assert entry.options["remotes"] == [remote]
+
+
 async def test_used_by_music_on_a_receiver(hass: HomeAssistant, world: World) -> None:
     result = await _settings(hass, world.entry, "theater_receiver")
     assert "music" in [str(k) for k in result["data_schema"].schema]
@@ -938,6 +957,38 @@ async def test_a_tv_seen_off_parks_the_hub(hass: HomeAssistant, world: World, mo
     await settle(hass)
     assert world.state(LR_HUB) == "Powered Off"
     assert engine(world).history["living_room"][-1].kind == "hub"
+
+
+async def test_a_room_turned_off_outside_releases_its_path(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_CUBE) == "off"
+    assert world.state(MATRIX) == "off"
+    assert any(r.kind == "off seen" for r in engine(world).history["living_room"])
+
+
+async def test_an_outside_off_keeps_what_another_room_uses(hass: HomeAssistant, world: World) -> None:
+    world.watching("theater", "Theater Fire TV Cube")
+    world.watching("living_room", "Theater Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(TH_CUBE) != "off"
+    assert world.state(MATRIX) == "on"
+
+
+async def test_an_unavailable_tv_releases_nothing(hass: HomeAssistant, world: World) -> None:
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "unavailable")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_CUBE) != "off"
+    assert world.state(MATRIX) == "on"
 
 
 async def test_a_tv_back_on_keeps_the_hub(hass: HomeAssistant, world: World, monkeypatch) -> None:

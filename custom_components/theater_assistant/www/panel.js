@@ -1,6 +1,6 @@
-// Theater Assistant sidebar panel. Read-only: rooms, equipment, wiring, and a dry-run plan.
+// Theater Assistant sidebar panel. Read-only: rooms, equipment, wiring, remotes, and a dry-run plan.
 // Plain web component, no build step. Data comes from the theater_assistant/state and
-// theater_assistant/plan websocket commands (admin only).
+// theater_assistant/plan and theater_assistant/check_remote websocket commands (admin only).
 
 const ROLE_ORDER = ["source", "switch", "processor", "display"];
 const ROLE_LABEL = {
@@ -28,6 +28,7 @@ class TheaterAssistantPanel extends HTMLElement {
     this._data = null;
     this._error = null;
     this._plans = {};
+    this._checks = {};
     this._open = {};
     this._timer = null;
   }
@@ -76,6 +77,18 @@ class TheaterAssistantPanel extends HTMLElement {
     this._render();
   }
 
+  async _check(remoteId) {
+    this._checks[remoteId] = { loading: true };
+    this._render();
+    try {
+      const result = await this._hass.callWS({ type: "theater_assistant/check_remote", remote: remoteId });
+      this._checks[remoteId] = { result };
+    } catch (err) {
+      this._checks[remoteId] = { error: err.message || String(err) };
+    }
+    this._render();
+  }
+
   _render() {
     const root = this.shadowRoot;
     const scroll = root.querySelector(".content")?.scrollTop ?? 0;
@@ -83,7 +96,7 @@ class TheaterAssistantPanel extends HTMLElement {
       <div class="toolbar">
         <div class="title">Theater Assistant</div>
         <div class="tabs" role="tablist">
-          ${["rooms", "equipment", "wiring"]
+          ${["rooms", "equipment", "wiring", "remotes"]
             .map(
               (t) =>
                 `<button role="tab" class="tab ${this._tab === t ? "active" : ""}" data-tab="${t}" aria-selected="${this._tab === t}">${t[0].toUpperCase() + t.slice(1)}</button>`
@@ -99,6 +112,7 @@ class TheaterAssistantPanel extends HTMLElement {
         this._render();
       })
     );
+    root.querySelectorAll("[data-check]").forEach((b) => b.addEventListener("click", () => this._check(b.dataset.check)));
     root.querySelectorAll("[data-plan]").forEach((b) => b.addEventListener("click", () => this._plan(b.dataset.plan)));
     root.querySelectorAll("details[data-key]").forEach((d) =>
       d.addEventListener("toggle", () => {
@@ -119,6 +133,7 @@ class TheaterAssistantPanel extends HTMLElement {
       : "";
     if (this._tab === "equipment") return warn + this._equipment();
     if (this._tab === "wiring") return warn + this._wiring();
+    if (this._tab === "remotes") return warn + this._remotes();
     return warn + this._rooms();
   }
 
@@ -239,6 +254,71 @@ class TheaterAssistantPanel extends HTMLElement {
     if (p.monitor === "template") return "watched by a template";
     if (p.monitor === "assumed") return "state assumed";
     return `watched by ${p.entity}`;
+  }
+
+  _remotes() {
+    const remotes = this._data.remotes || [];
+    if (!remotes.length)
+      return `<div class="notice">No remotes yet. Link a SofaBaton hub with <code>theater_assistant.set_remote</code>, then run <code>theater_assistant.create_hub_devices</code> (see the README's Remotes section).</div>`;
+    return `<div class="grid">${remotes.map((r) => this._remoteCard(r)).join("")}</div>`;
+  }
+
+  _remoteCard(r) {
+    const check = this._checks[r.id];
+    return `<div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">${esc(r.name)}</div>
+          <div class="muted small">${esc(r.hub || "hub not found")} · ${esc(r.id)}</div>
+        </div>
+      </div>
+      <div class="row"><span class="label">Rooms</span><span>${esc(r.rooms.join(", ") || "—")}</span></div>
+      <div class="label block">Devices on the hub</div>
+      <ul class="ports">${r.devices.map((d) => `<li>${esc(d)}${this._onHub(check, d)}</li>`).join("")}</ul>
+      <div class="plan-row"><button class="button" data-check="${esc(r.id)}">Check activities</button>
+        <span class="muted small">Reads the hub's activities: steps, order and delays.</span></div>
+      ${this._checkResult(check)}
+    </div>`;
+  }
+
+  _onHub(check, name) {
+    const dev = check?.result?.devices.find((d) => d.name === name);
+    if (!dev) return "";
+    return dev.on_hub ? "" : ` <span class="bad">not on the hub: run create_hub_devices</span>`;
+  }
+
+  _checkResult(check) {
+    if (!check) return "";
+    if (check.loading) return `<div class="muted small">Reading the hub…</div>`;
+    if (check.error) return `<div class="problem">${esc(check.error)}</div>`;
+    const acts = check.result.activities;
+    if (!acts.length) return `<div class="muted small">The hub has no activities.</div>`;
+    return acts
+      .map((a) => {
+        const ok = !a.warnings.length;
+        const steps = (list) =>
+          list.length
+            ? `<table class="steps"><tbody>${list
+                .map(
+                  (s) =>
+                    `<tr><td>${esc(s.device)}${s.ours ? "" : ` <span class="muted">(hub)</span>`}</td><td>${esc(s.step)}</td><td class="num">${s.delay ? esc(s.delay) + " s" : ""}</td></tr>`
+                )
+                .join("")}</tbody></table>`
+            : `<div class="muted small">No steps.</div>`;
+        return `<details data-key="act-${esc(a.id)}" ${this._open[`act-${a.id}`] ? "open" : ""}>
+          <summary>${esc(a.name)} · ${
+            !a.uses_theater_assistant
+              ? `<span class="muted">no Theater Assistant devices</span>`
+              : ok
+                ? "looks right"
+                : `<span class="bad">${a.warnings.length} to fix</span>`
+          }</summary>
+          ${a.warnings.map((w) => `<div class="problem">${esc(w)}</div>`).join("")}
+          <div class="label block">Start</div>${steps(a.start)}
+          <div class="label block">Off</div>${steps(a.stop)}
+        </details>`;
+      })
+      .join("");
   }
 
   _wiring() {

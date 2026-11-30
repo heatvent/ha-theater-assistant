@@ -17,6 +17,7 @@ async def async_get_config_entry_diagnostics(
     engine = entry.runtime_data
     return {
         "config": house_dict(entry),
+        "remotes": list(engine.remotes.values()),
         "warnings": engine.house.warnings,
         "rooms": {
             room_id: {
