@@ -1645,10 +1645,11 @@ class Engine:
             run.step(device.id, "volume", "skipped", "not on")
             return
         await self._set_volume(device.id, level, run)
-        # A TV left muted would stay silent when Volume Up is pressed later.
+        # A TV left muted would stay silent when Volume Up is pressed later. Always
+        # unmute: a TV that just came on may not report its mute state yet.
         entity = device.volume or device.main
         state = self.hass.states.get(entity or "")
-        if state is not None and state.attributes.get("is_volume_muted"):
+        if state is not None and state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.VOLUME_MUTE:
             if await self._step(
                 run,
                 device.id,

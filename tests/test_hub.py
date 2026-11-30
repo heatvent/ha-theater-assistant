@@ -227,7 +227,8 @@ async def test_hub_volume_0_sets_the_level(hass: HomeAssistant, world: World) ->
 async def test_hub_volume_0_unmutes_a_muted_tv(hass: HomeAssistant, world: World) -> None:
     _use_remote(world, ["bar"])
     world.watching("bar", "Theater Fire TV Cube")
-    world.set(TV["bar"], "on", source_list=TV_SOURCES, source="HDMI 3/ARC", is_volume_muted=True)
+    # A TV that just came on may not report its mute state yet: unmute anyway.
+    world.set(TV["bar"], "on", source_list=TV_SOURCES, source="HDMI 3/ARC", supported_features=8)  # VOLUME_MUTE
     await hass.async_block_till_done()
     await _hub(world, "bar_tv", bridge.CMD_VOLUME_SET, "0")
     assert world.sent("media_player.volume_set", TV["bar"]) == [{"volume_level": 0.0}]
