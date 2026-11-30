@@ -86,6 +86,7 @@ HUB_OFF_SEC = 15
 # A room turned off outside Theater Assistant (TV remote, Control4): once its display
 # has stayed off this long, what its path used is released like a room off.
 OUTSIDE_OFF_SEC = 30
+OUTSIDE_OFF_IGNORE_SEC = 60  # after Theater Assistant itself turned the room off
 HUB_OFF = "Powered Off"
 _HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
 # A receiver that comes on by itself gets its sound mode again after this long.
@@ -188,6 +189,8 @@ class Engine:
         self._hub_timers: dict[str, CALLBACK_TYPE] = {}
         # room -> (timer, devices its path used) after its display went off outside TA
         self._outside_off: dict[str, tuple[CALLBACK_TYPE, list[str]]] = {}
+        # room -> when Theater Assistant last turned it off (its TV may report off later)
+        self._ta_off_at: dict[str, float] = {}
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
         # subentry (its entities go there).
@@ -899,6 +902,8 @@ class Engine:
         Power Off or music take running), release the room's path once it stays off."""
         if room_id in self.stopping or room_id in self.starting or room_id in self._outside_off:
             return
+        if time.monotonic() - self._ta_off_at.get(room_id, -1e9) < OUTSIDE_OFF_IGNORE_SEC:
+            return  # Theater Assistant turned it off; the TV just reported it late
         devices = [d for d in dict.fromkeys([*was.devices, *self._last_plan.get(room_id, [])]) if d in self.house.devices]
         cancel = async_call_later(
             self.hass, OUTSIDE_OFF_SEC, callback(lambda _now, r=room_id: self._outside_off_check(r))
@@ -1285,6 +1290,7 @@ class Engine:
     async def _taken(self, room_id: str, player: str) -> Run:
         room = self.house.rooms[room_id]
         run = Run(room_id, "taken", player)
+        self._ta_off_at[room_id] = time.monotonic()
         self.history[room_id].append(run)
         trace = self.trace(room_id)
         self.starting.discard(room_id)
@@ -1374,6 +1380,7 @@ class Engine:
     async def _off(self, room_id: str) -> Run:
         room = self.house.rooms[room_id]
         run = Run(room_id, "off", None)
+        self._ta_off_at[room_id] = time.monotonic()
         self.history[room_id].append(run)
         trace = self.trace(room_id)
         self.starting.discard(room_id)
@@ -1569,6 +1576,8 @@ class Engine:
             self._last_plan.pop(room_id, None)
             self.starting.discard(room_id)
         self.stopping.update(going)
+        for room_id in going:
+            self._ta_off_at[room_id] = time.monotonic()
         self._notify()
         try:
             # After any start still running for this hub (Off pressed while it starts).

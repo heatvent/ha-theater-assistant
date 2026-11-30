@@ -352,13 +352,15 @@ def _register_services(hass: HomeAssistant) -> None:
             hass.config_entries.async_update_entry(entry, options={**entry.options, OPT_REMOTES: remotes})
             if (engine := getattr(entry, "runtime_data", None)) is not None:
                 engine.remotes = {r["id"]: dict(r) for r in remotes}
-        return {
-            "remotes": len(remotes or []),
+        result = {
             "devices": len(house.devices),
             "rooms": len(house.rooms),
             "activities": len(house.activities),
             "warnings": house.warnings,
         }
+        if remotes is not None:
+            result["remotes"] = len(remotes)
+        return result
 
     async def set_remote(call: ServiceCall) -> ServiceResponse:
         entry, engine = _engine(hass)
