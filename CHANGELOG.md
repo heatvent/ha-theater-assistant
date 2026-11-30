@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0 - 2026-11-29
+
+- **Shared equipment nobody uses is turned off.** A matrix or a source that has been on for 5 minutes with no room and no music using it is released, e.g. the matrix that a Blu-ray going half-on then to standby woke over HDMI (seen 2026-11-29, 18:37). Only switches and sources Theater Assistant powers; `unused_off: false` in a device's `power` opts out. Checked every minute, and never while a room is starting or stopping or a hub command is running. The runs are in Diagnostics as `house_runs`.
+
 ## 1.6.1 - 2026-11-29
 
 - **Outside-off cleanup after a quick restart of the room.** Theater Assistant ignores a TV reporting off for 60 s after it turned the room off itself (the TV can report late). That window now ends as soon as the room comes back on, so turning it off with the TV remote right after is cleaned up. Found live: Powered Off, a watch, then the TV remote within a minute left the receiver, Fire TV and matrix on.

@@ -996,6 +996,30 @@ async def test_an_outside_off_soon_after_our_off_still_counts(hass: HomeAssistan
     assert world.state(MATRIX) == "off"
 
 
+async def test_shared_equipment_nobody_uses_is_turned_off(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "UNUSED_OFF_SEC", 0)
+    world.set(MATRIX, "on")
+    world.set(TH_CUBE, "idle")
+    await hass.async_block_till_done()
+    engine(world)._unused_tick()
+    await settle(hass)
+    assert world.state(MATRIX) == "off"
+    assert world.state(TH_CUBE) == "off"
+    assert engine(world).house_runs[-1].kind == "unused"
+
+
+async def test_shared_equipment_in_use_is_left_on(hass: HomeAssistant, world: World, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "UNUSED_OFF_SEC", 0)
+    world.watching("theater", "Theater Fire TV Cube")
+    world.set(LR_CUBE, "idle")  # on, nothing watching it
+    await hass.async_block_till_done()
+    engine(world)._unused_tick()
+    await settle(hass)
+    assert world.state(MATRIX) == "on"
+    assert world.state(TH_CUBE) != "off"
+    assert world.state(LR_CUBE) == "off"
+
+
 async def test_an_unavailable_tv_releases_nothing(hass: HomeAssistant, world: World) -> None:
     world.watching("living_room", "Living Room Fire TV Cube")
     await hass.async_block_till_done()

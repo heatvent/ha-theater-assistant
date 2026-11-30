@@ -235,6 +235,8 @@ A device stays on while:
 
 **Turned off outside Theater Assistant** (the TV's own remote, Control4): once the TV has reported itself off for 30 seconds, what the room was using is released the same way, so a Fire TV or the matrix isn't left on. A TV that goes unavailable (a network drop, a restart) isn't treated as off. The room's runs show it as "off seen".
 
+**Shared equipment nobody uses** (a matrix or a source, e.g. a matrix woken over HDMI by a Blu-ray going to standby) is turned off once it has been on for 5 minutes with no room and no music using it. Only devices Theater Assistant powers are affected (not an Xbox on manual power, not a PC it never powers). Set `unused_off: false` in a device's `power` to leave it alone. These runs are in Diagnostics (`house_runs`).
+
 Two rooms turned off at the same time don't keep each other's equipment on. A device that refuses commands for a while (a Blu-ray still starting) is turned off in the background as soon as it can be, without holding up the room's TV.
 
 ## Sharing with music
@@ -300,7 +302,8 @@ The settings, by section:
   - `wake: last` with `wake_delay`;
   - `busy` (`entity`, `states`, `timeout`): wait instead of sending power commands, e.g. while a Blu-ray is starting;
   - `degraded`: a template meaning "on but not fully working";
-  - `unroute_on_release`: when this source is released, move matrix outputs still showing it to their `park` input.
+  - `unroute_on_release`: when this source is released, move matrix outputs still showing it to their `park` input;
+  - `unused_off: false`: never turn this switch or source off for being on with nothing using it (on by default).
 - **`inputs.<port>`:** `source` (or `option` for a matrix), `match: exact|contains`, `aliases`, `name`, `from`, `readback` (the value the read-back returns for this input), `always_select`, `cec_order`.
 - **`input_readback`:** an `action` that returns the current input (e.g. a `rest_command` asking the receiver's own API), and a `value` template that reads it from `response`. Use it when the entity's `source` attribute isn't reliable.
 - **`input_policy`:** `only_if_different`, `retries`, `retry_delay`, `timeout`, `manual` (inputs are set by hand).
