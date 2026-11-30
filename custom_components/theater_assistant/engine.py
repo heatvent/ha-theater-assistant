@@ -27,6 +27,7 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.template import Template
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN,
@@ -95,6 +96,12 @@ OUTSIDE_OFF_IGNORE_SEC = 60  # after Theater Assistant itself turned the room of
 # Shared equipment (a matrix, a source) on while nothing uses it, e.g. woken over
 # HDMI by a Blu-ray going to standby, is turned off after this long.
 UNUSED_OFF_SEC = 300
+# A receiver's own API can report another input for a few seconds after it wakes
+# (it came on over HDMI from the source): re-read before selecting, which would
+# open the Sony Watch/Listen menu.
+READBACK_SETTLE_WINDOW = 30  # the device came on less than this long ago
+READBACK_SETTLE_TRIES = 4
+READBACK_SETTLE_SEC = 1.5
 UNUSED_CHECK_SEC = 60
 HUB_OFF = "Powered Off"
 _HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
@@ -220,6 +227,7 @@ class Engine:
         self._vol_waiting: dict[str, int] = {}
         self._hub_locks: dict[str, asyncio.Lock] = {}  # remote -> power/input in order
         self._powered_at: dict[str, float] = {}  # device -> when we last sent power on
+        self._last_readback: dict[str, str] = {}  # device -> last value its read-back gave
 
     # Lifecycle and listeners
 
@@ -671,12 +679,19 @@ class Engine:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("Read-back of %s failed: %s", device.id, err)
                 return None
-            value = self._render(rb["value"], self._vars(device, {"response": response}))
-            return str(value).strip() == spec["readback"]
+            value = str(self._render(rb["value"], self._vars(device, {"response": response}))).strip()
+            self._last_readback[device.id] = value
+            return value == spec["readback"]
         if device.main and spec.get("source"):
             state = self.hass.states.get(device.main)
             return self._source_matches(spec, state.attributes.get("source") if state else None)
         return None
+
+    def _came_on_within(self, device: Device, seconds: float) -> bool:
+        state = self.hass.states.get(device.main or "")
+        if state is None or state.state in OFF_STATES:
+            return False
+        return (dt_util.utcnow() - state.last_changed).total_seconds() < seconds
 
     def _source_name(self, device: Device, spec: dict[str, Any]) -> str:
         wanted = spec["source"]
@@ -751,6 +766,26 @@ class Engine:
                 return
             for attempt in range(policy["retries"]):
                 current = await self._readback(device, hop.input)
+                if (
+                    current is False
+                    and attempt == 0
+                    and policy["only_if_different"]
+                    and device.input_readback
+                    and self._came_on_within(device, READBACK_SETTLE_WINDOW)
+                ):
+                    seen = self._last_readback.get(device.id, "")
+                    for _ in range(READBACK_SETTLE_TRIES):
+                        await asyncio.sleep(READBACK_SETTLE_SEC)
+                        current = await self._readback(device, hop.input)
+                        if current:
+                            break
+                    run.step(
+                        device.id,
+                        f"input {hop.input}",
+                        "settled" if current else "differs",
+                        f"read {seen or 'nothing'} just after it came on"
+                        + ("" if current else f", then {self._last_readback.get(device.id) or 'nothing'}"),
+                    )
                 if current and (attempt or policy["only_if_different"]):
                     run.step(device.id, f"input {hop.input}", "ok" if attempt else "already")
                     return

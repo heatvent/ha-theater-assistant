@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1 - 2026-11-29
+
+- **No Watch/Listen menu when the receiver wakes over HDMI.** With the Fire TV's Power On first in the activity, the Fire TV wakes the receiver before the TV is up. For a few seconds after that the receiver's API can report another input, though it is already on FIRE TV, so Theater Assistant selected FIRE TV again and the Sony opened its Watch/Listen menu (Living Room, 21:21). Now, when a device came on less than 30 s ago and its read-back disagrees, the input is read again for up to 6 s before anything is selected. The run shows `settled` (it was right) or `differs` (it is then selected), with what was read.
+
 ## 1.7.0 - 2026-11-29
 
 - **Shared equipment nobody uses is turned off.** A matrix or a source that has been on for 5 minutes with no room and no music using it is released, e.g. the matrix that a Blu-ray going half-on then to standby woke over HDMI (seen 2026-11-29, 18:37). Only switches and sources Theater Assistant powers; `unused_off: false` in a device's `power` opts out. Checked every minute, and never while a room is starting or stopping or a hub command is running. The runs are in Diagnostics as `house_runs`.
