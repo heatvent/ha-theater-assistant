@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1 - 2026-11-29
+
+- **Outside-off cleanup after a quick restart of the room.** Theater Assistant ignores a TV reporting off for 60 s after it turned the room off itself (the TV can report late). That window now ends as soon as the room comes back on, so turning it off with the TV remote right after is cleaned up. Found live: Powered Off, a watch, then the TV remote within a minute left the receiver, Fire TV and matrix on.
+
 ## 1.6.0 - 2026-11-29
 
 - **A room turned off outside Theater Assistant is cleaned up.** When the TV's own remote or Control4 turns a room off, Theater Assistant now notices the TV staying off for 30 s and releases what the room used, like a room off: a Fire TV or the matrix no longer stays on (seen 2026-11-29 in the Theater). Anything another room or a music zone uses stays on. A TV that goes unavailable doesn't count.

@@ -311,6 +311,9 @@ class Engine:
                 self._hub_timers.pop(room_id)()
             if new.on and room_id in self._outside_off:
                 self._outside_off.pop(room_id)[0]()
+            if new.on and old is not None and not old.on:
+                # On again: a later off is a new one, not the late report of ours.
+                self._ta_off_at.pop(room_id, None)
             if fire and old is not None and (old.on, old.source) != (new.on, new.source):
                 self.hass.bus.async_fire(
                     EVENT_ROOM_CHANGED,
