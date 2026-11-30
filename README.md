@@ -304,6 +304,7 @@ The settings, by section:
   - `degraded`: a template meaning "on but not fully working";
   - `unroute_on_release`: when this source is released, move matrix outputs still showing it to their `park` input;
   - `unused_off: false`: never turn this switch or source off for being on with nothing using it (on by default).
+  - `outlet: switch.x`: a switched outlet (smart plug or power-strip channel) that powers the device. It is turned on before the device's own power on, which waits up to `outlet_boot` (60 s) for the device's entity to be available again; once the device has been off with nothing using it for `outlet_off_delay` (120 s), the outlet is turned off. For equipment that is rarely used and should draw nothing in standby.
 - **`inputs.<port>`:** `source` (or `option` for a matrix), `match: exact|contains`, `aliases`, `name`, `from`, `readback` (the value the read-back returns for this input), `always_select`, `cec_order`.
 - **`input_readback`:** an `action` that returns the current input (e.g. a `rest_command` asking the receiver's own API), and a `value` template that reads it from `response`. Use it when the entity's `source` attribute isn't reliable.
 - **`input_policy`:** `only_if_different`, `retries`, `retry_delay`, `timeout`, `manual` (inputs are set by hand).

@@ -72,6 +72,14 @@ POWER_SCHEMA = vol.Schema(
         # Shared equipment (a matrix, a source) that is on while no room or music uses
         # it is turned off after a while; false leaves it alone.
         vol.Optional("unused_off"): bool,
+        # A switched outlet that powers the device (a smart plug or power-strip
+        # channel). Turned on before the device's own power on, and off once the
+        # device has been off with nothing using it for outlet_off_delay.
+        vol.Optional("outlet"): cv.entity_id,
+        # After the outlet comes on: wait up to this long for the device's entity
+        # to be available again before sending its power on.
+        vol.Optional("outlet_boot", default=60): _SECONDS,
+        vol.Optional("outlet_off_delay", default=120): _SECONDS,
     }
 )
 

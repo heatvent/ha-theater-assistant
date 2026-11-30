@@ -208,6 +208,7 @@ class Engine:
         # room -> when Theater Assistant last turned it off (its TV may report off later)
         self._ta_off_at: dict[str, float] = {}
         self._unused_since: dict[str, float] = {}  # device -> on and unused since
+        self._outlet_idle_since: dict[str, float] = {}  # device -> outlet on, device off and unused since
         self._unused_unsub: CALLBACK_TYPE | None = None
         self.house_runs: deque[Run] = deque(maxlen=RUN_HISTORY)  # not tied to a room
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
@@ -640,7 +641,45 @@ class Engine:
             else:
                 self.degraded_devices.pop(device.id, None)
 
+    def outlet_on(self, device: Device) -> bool | None:
+        outlet = device.power.get("outlet")
+        if not outlet:
+            return None
+        state = self.hass.states.get(outlet)
+        return state is not None and state.state == "on"
+
+    def _entity_up(self, device: Device) -> bool:
+        state = self.hass.states.get(device.main or "")
+        return state is not None and state.state not in ("unavailable", "unknown")
+
+    async def _outlet_power_on(self, device: Device, run: Run) -> None:
+        """Power the device's outlet and wait for the device to answer again."""
+        outlet = device.power["outlet"]
+        if self.outlet_on(device):
+            return
+        self._outlet_idle_since.pop(device.id, None)
+        if not await self._step(
+            run,
+            device.id,
+            "outlet on",
+            self.hass.services.async_call(
+                "switch", "turn_on", target={"entity_id": outlet}, blocking=True
+            ),
+        ):
+            return
+        run.step(device.id, "outlet on", "sent", outlet)
+        started = time.monotonic()
+        # The entity may still read its stale state for a moment: give it a few
+        # seconds before trusting "available".
+        await asyncio.sleep(min(5.0, device.power["outlet_boot"]))
+        if await self._wait(lambda: self._entity_up(device), device.power["outlet_boot"]):
+            run.step(device.id, "outlet on", "ready", f"{time.monotonic() - started:.0f} s")
+        else:
+            run.step(device.id, "outlet on", "timeout", f"{device.power['outlet_boot']:.0f} s")
+
     async def _send_power_on(self, device: Device, run: Run) -> None:
+        if device.power.get("outlet"):
+            await self._outlet_power_on(device, run)
         self._powered_at[device.id] = time.monotonic()
         for spec in device.power.get("on") or self._default_power(device, True):
             await self._step(run, device.id, "power on", self._call(device, spec))
@@ -975,6 +1014,7 @@ class Engine:
         if any(lock.locked() for lock in self._hub_locks.values()) or self._hub_off:
             return
         now = time.monotonic()
+        self._outlet_tick(now)
         for device in self.house.devices.values():
             if not self.unused_off_applies(device):
                 continue
@@ -994,6 +1034,50 @@ class Engine:
             task = self.hass.async_create_task(self._unused_release(device.id))
             self._background.add(task)
             task.add_done_callback(self._background.discard)
+
+    @callback
+    def _outlet_tick(self, now: float) -> None:
+        """Cut the outlet of a device that is off and unused (it was released, or
+        turned off by something else) once that has lasted outlet_off_delay."""
+        for device in self.house.devices.values():
+            if not self.outlet_on(device):
+                self._outlet_idle_since.pop(device.id, None)
+                continue
+            idle = (
+                device.id not in self._powered_at
+                and not self.device_on(device)
+                and not self.device_busy(device)
+                and not self.rooms_using(device.id)
+                and not self.external_users_active(device)
+            )
+            if not idle:
+                self._outlet_idle_since.pop(device.id, None)
+                continue
+            since = self._outlet_idle_since.setdefault(device.id, now)
+            if now - since < device.power["outlet_off_delay"]:
+                continue
+            self._outlet_idle_since.pop(device.id, None)
+            task = self.hass.async_create_task(self._outlet_off(device.id))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+
+    async def _outlet_off(self, device_id: str) -> None:
+        device = self.house.devices[device_id]
+        run = Run("house", "outlet", None)
+        if await self._step(
+            run,
+            device_id,
+            "outlet off",
+            self.hass.services.async_call(
+                "switch", "turn_off", target={"entity_id": device.power["outlet"]}, blocking=True
+            ),
+        ):
+            run.step(device_id, "outlet off", "sent", f"off and unused for {device.power['outlet_off_delay']:.0f} s")
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        self.house_runs.append(run)
+        _LOGGER.info("%s off and unused: turned its outlet off", device.name)
+        self._notify()
 
     async def _unused_release(self, device_id: str) -> None:
         run = Run("house", "unused", None)

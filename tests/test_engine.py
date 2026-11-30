@@ -1346,3 +1346,56 @@ async def test_a_receiver_turned_off_during_the_watch_is_turned_back_on(
     await settle(hass)
     await settle(hass)
     assert world.state(LR_RX) == "on"
+
+
+OUTLET = "switch.media_rack_blu_ray"
+
+
+def _blu_ray_on_outlet(world: World) -> None:
+    """The Blu-ray on a switched outlet: unavailable until the outlet is on."""
+    power = engine(world).house.devices["blu_ray"].power
+    power.update({"outlet": OUTLET, "outlet_boot": 0.2, "outlet_off_delay": 0})
+    world.set(OUTLET, "off")
+    world.set(BD, "unavailable")
+    original = world._apply
+
+    def apply(service, entity_id, data):
+        original(service, entity_id, data)
+        if entity_id == OUTLET and service == "turn_on":
+            world.set(BD, "off", remote_control=False)
+            world.set(BD_STATUS, "standby")
+        elif entity_id == OUTLET and service == "turn_off":
+            world.set(BD, "unavailable")
+
+    world._apply = apply
+
+
+async def test_outlet_is_powered_before_the_device(hass: HomeAssistant, world: World) -> None:
+    _blu_ray_on_outlet(world)
+    await hass.async_block_till_done()
+    await engine(world).async_watch("living_room", "blu_ray")
+    calls = [(c[0], c[1]) for c in world.calls]
+    assert ("switch.turn_on", OUTLET) in calls
+    assert calls.index(("switch.turn_on", OUTLET)) < calls.index(("media_player.turn_on", BD))
+    assert world.state(BD) == "idle"
+
+
+async def test_outlet_goes_off_once_the_device_is_off_and_unused(hass: HomeAssistant, world: World) -> None:
+    _blu_ray_on_outlet(world)
+    world.set(OUTLET, "on")
+    world.set(BD, "off", remote_control=False)
+    await hass.async_block_till_done()
+    engine(world)._unused_tick()
+    await settle(hass)
+    assert world.state(OUTLET) == "off"
+    assert engine(world).house_runs[-1].kind == "outlet"
+
+
+async def test_outlet_stays_on_while_the_device_is_on(hass: HomeAssistant, world: World) -> None:
+    _blu_ray_on_outlet(world)
+    world.set(OUTLET, "on")
+    world.set(BD, "idle", remote_control=True)
+    await hass.async_block_till_done()
+    engine(world)._unused_tick()
+    await settle(hass)
+    assert world.state(OUTLET) == "on"

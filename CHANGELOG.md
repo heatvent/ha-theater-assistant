@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0 - 2026-11-30
+
+- **Devices on a switched outlet.** A device's `power` can name an `outlet` (a smart plug or power-strip channel). Theater Assistant turns the outlet on first and waits for the device to answer (`outlet_boot`, 60 s) before its usual power on, and turns the outlet off once the device has been off with nothing using it for `outlet_off_delay` (120 s). These runs are in Diagnostics (`house_runs`). For rarely used equipment, such as a Blu-ray player, that should draw nothing in standby.
+
 ## 1.7.2 - 2026-11-30
 
 - **A hub the Sofabaton X integration hasn't read yet is refreshed by itself.** Creating a remote's devices or checking its activities used to stop with "No cached structural snapshot" and ask you to press Refresh all in the Sofabaton X Control Panel. Theater Assistant now runs that refresh for the hub once and carries on; the message only appears if the refresh doesn't work (the hub is busy, or a Sofabaton X update changed its internals, since it has no action for this).
