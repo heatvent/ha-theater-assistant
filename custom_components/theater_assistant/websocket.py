@@ -9,6 +9,9 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
+from homeassistant.helpers import device_registry as dr
+
+from . import hub as bridge
 from .const import DOMAIN, SOURCE_OTHER
 from .engine import Engine
 from .graph import make_plan
@@ -140,7 +143,28 @@ def house_state(hass: HomeAssistant, engine: Engine) -> dict[str, Any]:
                 "entities": dict(device.entities),
             }
         )
-    return {"rooms": rooms, "devices": devices, "edges": edges, "warnings": list(house.warnings)}
+    devreg = dr.async_get(hass)
+    remotes = []
+    for remote in engine.remotes.values():
+        hub = devreg.async_get(remote.get("hub_device", ""))
+        remotes.append(
+            {
+                "id": remote["id"],
+                "name": remote.get("name") or remote["id"],
+                "hub": (hub.name_by_user or hub.name) if hub else None,
+                "rooms": [house.rooms[r].name for r in remote.get("rooms", []) if r in house.rooms],
+                "devices": [
+                    b.name for b in bridge.bridge_devices(hass, house, remote.get("rooms", []), remote.get("names"))
+                ],
+            }
+        )
+    return {
+        "rooms": rooms,
+        "devices": devices,
+        "edges": edges,
+        "remotes": remotes,
+        "warnings": list(house.warnings),
+    }
 
 
 def explain_plan(hass: HomeAssistant, engine: Engine, room_id: str, source: str) -> dict[str, Any]:
@@ -192,6 +216,7 @@ def explain_plan(hass: HomeAssistant, engine: Engine, room_id: str, source: str)
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_state)
     websocket_api.async_register_command(hass, ws_plan)
+    websocket_api.async_register_command(hass, ws_check_remote)
 
 
 @websocket_api.require_admin
@@ -219,3 +244,23 @@ def ws_plan(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         connection.send_result(msg["id"], explain_plan(hass, engine, msg["room"], msg["source"]))
     except Exception as err:  # noqa: BLE001 - shown in the panel
         connection.send_error(msg["id"], "plan_failed", str(err))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/check_remote", vol.Required("remote"): str})
+@websocket_api.async_response
+async def ws_check_remote(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    engine = _engine(hass)
+    if engine is None:
+        connection.send_error(msg["id"], "not_loaded", "Theater Assistant is not set up")
+        return
+    remote = engine.remotes.get(msg["remote"])
+    if remote is None:
+        connection.send_error(msg["id"], "not_found", f"No remote {msg['remote']!r}")
+        return
+    try:
+        connection.send_result(msg["id"], await bridge.async_check_remote(hass, engine.house, remote))
+    except Exception as err:  # noqa: BLE001 - shown in the panel
+        connection.send_error(msg["id"], "check_failed", str(err))

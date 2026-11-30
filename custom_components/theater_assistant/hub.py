@@ -225,6 +225,8 @@ async def _call_hub(hass: HomeAssistant, service: str, data: dict[str, Any]) -> 
             await hass.services.async_call(SOFABATON_DOMAIN, service, data, blocking=True)
             return
         except HomeAssistantError as err:
+            if "No cached structural snapshot" in str(err):
+                raise HomeAssistantError(_with_hint(err)) from err
             if "changed on the hub" not in str(err) or attempt == 2:
                 raise
 
@@ -322,3 +324,121 @@ async def async_create_on_hub(
         )
         _LOGGER.info("Hub %s: %s %s (%d commands)", hub, "created" if created else "updated", bridge.name, len(bridge.commands))
     return report
+
+
+# Checking a hub's activities (the sidebar panel's Remotes tab).
+# In a Sofabaton X snapshot, an activity's POWER_ON / POWER_OFF macros are lists
+# of steps; a delay is its own step (device 255) whose delay byte counts half-seconds.
+
+STEP_POWER_ON = 198
+STEP_INPUT = 197
+STEP_POWER_OFF = 199
+DELAY_DEVICE = 255
+MIN_DELAY_HALF_SEC = 1  # 0.5 s: the hub drops an HTTP command sent straight after another
+
+NO_SNAPSHOT_HINT = (
+    "The Sofabaton X integration has no copy of this hub yet. In its Control Panel, "
+    "select the hub and press Refresh all, then try again."
+)
+
+
+def check_activities(bundle: dict[str, Any], ours: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each activity's start and stop steps, and what needs a look.
+
+    `ours`: hub device id -> {"name", "inputs" (bool), "commands" [names]} for this
+    remote's Theater Assistant devices. Other devices (IR, Bluetooth) are listed but
+    not checked: only Theater Assistant's are HTTP calls the hub can drop."""
+    names = {
+        int(d["device"]["device_id"]): d["device"].get("name") or str(d["device"]["device_id"])
+        for d in bundle.get("devices") or []
+        if isinstance(d.get("device"), dict) and d["device"].get("device_id") is not None
+    }
+    result = []
+    for activity in bundle.get("activities") or []:
+        info = activity.get("device") or {}
+        macros = {m.get("name"): m.get("steps") or [] for m in activity.get("macros") or []}
+        checked: dict[str, Any] = {
+            "id": info.get("device_id"),
+            "name": info.get("name"),
+            "start": [],
+            "stop": [],
+            "warnings": [],
+        }
+        used = False
+        for key, macro in (("start", "POWER_ON"), ("stop", "POWER_OFF")):
+            steps = macros.get(macro) or []
+            pending: str | None = None  # a sent Theater Assistant command not yet followed by a delay
+            for step in steps:
+                device_id = int(step.get("device_id", 0))
+                if device_id == DELAY_DEVICE:
+                    seconds = (step.get("delay") or 0) / 2
+                    if checked[key]:
+                        checked[key][-1]["delay"] = round(checked[key][-1].get("delay", 0) + seconds, 1)
+                    if (step.get("delay") or 0) >= MIN_DELAY_HALF_SEC:
+                        pending = None
+                    continue
+                command = int(step.get("command_id", 0))
+                ta = ours.get(device_id)
+                what = {STEP_POWER_ON: "Power On", STEP_INPUT: "Input", STEP_POWER_OFF: "Power Off"}.get(command)
+                if what is None:
+                    cmds = (ta or {}).get("commands") or []
+                    what = cmds[command - 1] if ta and 0 < command <= len(cmds) else f"command {command}"
+                sends = ta is not None and (command != STEP_INPUT or ta.get("inputs"))
+                if ta is not None:
+                    used = True
+                if what == "Input" and ta is not None and not ta.get("inputs"):
+                    what = "Input (none, sends nothing)"
+                checked[key].append(
+                    {"device": names.get(device_id, str(device_id)), "step": what, "ours": ta is not None, "delay": 0}
+                )
+                if sends:
+                    if pending:
+                        checked["warnings"].append(
+                            f"{'Start' if key == 'start' else 'Stop'}: no delay between {pending} and "
+                            f"{names.get(device_id, device_id)} {what}. Add at least 0.5 s, or the hub may drop it."
+                        )
+                    pending = f"{names.get(device_id, device_id)} {what}"
+        checked["uses_theater_assistant"] = used
+        result.append(checked)
+    return result
+
+
+async def async_check_remote(hass: HomeAssistant, house: HouseConfig, remote: dict[str, Any]) -> dict[str, Any]:
+    """Read the remote's hub (Sofabaton X snapshot) and check its activities."""
+    if SOFABATON_DOMAIN not in hass.config.components:
+        raise HomeAssistantError("The Sofabaton X integration is not loaded")
+    hub = remote["hub_device"]
+    try:
+        response = await hass.services.async_call(
+            SOFABATON_DOMAIN, "export_snapshot", {"device": hub}, blocking=True, return_response=True
+        )
+    except HomeAssistantError as err:
+        raise HomeAssistantError(_with_hint(err)) from err
+    bundle = (response or {}).get("bundle") or {}
+    bridges = {b.name: b for b in bridge_devices(hass, house, remote["rooms"], remote.get("names"))}
+    on_hub = _hub_devices(hass, hub)
+    ours: dict[int, dict[str, Any]] = {}
+    for key, value in on_hub.items():
+        bridge = bridges.get(value.get("name"))
+        if bridge is not None and value.get("device_class") == "wifi_ip":
+            ours[int(key)] = {
+                "name": bridge.name,
+                "inputs": bool(bridge.input_ids),
+                "commands": [c.name for c in bridge.commands],
+            }
+    on_hub_names = {v["name"] for v in ours.values()}
+    return {
+        "remote": remote["id"],
+        "devices": [
+            {"name": b.name, "on_hub": b.name in on_hub_names, "commands": [c.name for c in b.commands]}
+            for b in bridges.values()
+        ],
+        "activities": check_activities(bundle, ours),
+    }
+
+
+def _with_hint(err: Exception) -> str:
+    text = str(err)
+    if "snapshot" in text.lower() or "cache" in text.lower():
+        return f"{text}. {NO_SNAPSHOT_HINT}"
+    return text

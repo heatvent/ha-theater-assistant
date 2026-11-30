@@ -323,6 +323,8 @@ def _register_services(hass: HomeAssistant) -> None:
         entry, _ = _engine(hass)
         data = house_dict(entry)
         data.pop("rooms", None)
+        if remotes := entry.options.get(OPT_REMOTES):
+            data["remotes"] = [dict(r) for r in remotes]
         text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120)
         return {"yaml": text}
 
@@ -334,16 +336,31 @@ def _register_services(hass: HomeAssistant) -> None:
                 raw = load_yaml(call.data.get("yaml", ""))
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
+        if not isinstance(raw, dict):
+            raise ServiceValidationError("Not imported: the config must be a mapping")
+        raw = dict(raw)
+        remotes = raw.pop("remotes", None)
+        if remotes is not None:
+            remotes = _check_remotes(remotes)
         try:
             house = import_config(hass, entry, raw)
         except ConfigError as err:
             raise ServiceValidationError(f"Not imported: {err}") from err
-        return {
+        if remotes is not None:
+            # The import may have reloaded the entry: the engine reads them at setup.
+            entry = hass.config_entries.async_get_entry(entry.entry_id) or entry
+            hass.config_entries.async_update_entry(entry, options={**entry.options, OPT_REMOTES: remotes})
+            if (engine := getattr(entry, "runtime_data", None)) is not None:
+                engine.remotes = {r["id"]: dict(r) for r in remotes}
+        result = {
             "devices": len(house.devices),
             "rooms": len(house.rooms),
             "activities": len(house.activities),
             "warnings": house.warnings,
         }
+        if remotes is not None:
+            result["remotes"] = len(remotes)
+        return result
 
     async def set_remote(call: ServiceCall) -> ServiceResponse:
         entry, engine = _engine(hass)
@@ -466,3 +483,15 @@ def _register_services(hass: HomeAssistant) -> None:
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+def _check_remotes(remotes: Any) -> list[dict[str, Any]]:
+    """Remotes from an import: each needs an id, a hub device and its rooms."""
+    if not isinstance(remotes, list):
+        raise ServiceValidationError("Not imported: remotes must be a list")
+    checked = []
+    for remote in remotes:
+        if not isinstance(remote, dict) or not all(remote.get(k) for k in ("id", "hub_device", "rooms")):
+            raise ServiceValidationError("Not imported: each remote needs id, hub_device and rooms")
+        checked.append(dict(remote))
+    return checked

@@ -11,7 +11,7 @@ from custom_components.theater_assistant import hub as bridge
 from custom_components.theater_assistant import webhook_id
 
 from .test_engine import engine, settle, world  # noqa: F401  (fixture)
-from .world import LR_CUBE, LR_MUSIC, LR_RX, MATRIX, OUT, TH_CUBE, TV, World
+from .world import LR_CUBE, LR_MUSIC, LR_RX, MATRIX, OUT, TH_CUBE, TV, TV_SOURCES, World
 
 REMOTE = "lr_remote"
 
@@ -222,3 +222,59 @@ async def test_hub_volume_0_sets_the_level(hass: HomeAssistant, world: World) ->
     assert world.sent("media_player.volume_set", TV["bar"]) == [{"volume_level": 0.0}]
     names = [c.name for d in bridge.bridge_devices(None, engine(world).house, ["bar"]) if d.key == "bar_tv" for c in d.commands]
     assert "Volume 0" in names
+
+
+async def test_hub_volume_0_unmutes_a_muted_tv(hass: HomeAssistant, world: World) -> None:
+    _use_remote(world, ["bar"])
+    world.watching("bar", "Theater Fire TV Cube")
+    world.set(TV["bar"], "on", source_list=TV_SOURCES, source="HDMI 3/ARC", is_volume_muted=True)
+    await hass.async_block_till_done()
+    await _hub(world, "bar_tv", bridge.CMD_VOLUME_SET, "0")
+    assert world.sent("media_player.volume_set", TV["bar"]) == [{"volume_level": 0.0}]
+    assert world.sent("media_player.volume_mute", TV["bar"]) == [{"is_volume_muted": False}]
+
+
+def test_check_activities_finds_a_missing_delay() -> None:
+    bundle = {
+        "devices": [
+            {"device": {"device_id": 1, "name": "Theater Fire TV"}},
+            {"device": {"device_id": 7, "name": "Matrix Theater"}},
+            {"device": {"device_id": 9, "name": "Theater TV"}},
+            {"device": {"device_id": 13, "name": "Theater FTV Power"}},
+        ],
+        "activities": [
+            {
+                "device": {"device_id": 101, "name": "Fire TV"},
+                "macros": [
+                    {
+                        "name": "POWER_ON",
+                        "steps": [
+                            {"device_id": 13, "command_id": 198},
+                            {"device_id": 255, "command_id": 255, "delay": 1},
+                            {"device_id": 13, "command_id": 197},  # no input: sends nothing
+                            {"device_id": 7, "command_id": 198},
+                            {"device_id": 255, "command_id": 255, "delay": 1},
+                            {"device_id": 7, "command_id": 197},
+                            {"device_id": 9, "command_id": 198},  # straight after the matrix input
+                            {"device_id": 1, "command_id": 198},  # Bluetooth: not checked
+                        ],
+                    },
+                    {"name": "POWER_OFF", "steps": [{"device_id": 9, "command_id": 199}]},
+                ],
+            }
+        ],
+    }
+    ours = {
+        7: {"name": "Matrix Theater", "inputs": True, "commands": []},
+        9: {"name": "Theater TV", "inputs": True, "commands": []},
+        13: {"name": "Theater FTV Power", "inputs": False, "commands": []},
+    }
+    [activity] = bridge.check_activities(bundle, ours)
+    assert activity["name"] == "Fire TV"
+    assert activity["uses_theater_assistant"]
+    assert len(activity["warnings"]) == 1
+    assert "Matrix Theater Input" in activity["warnings"][0]
+    assert "Theater TV Power On" in activity["warnings"][0]
+    assert activity["start"][0]["delay"] == 0.5
+    assert activity["start"][1]["step"].startswith("Input (none")
+    assert activity["stop"] == [{"device": "Theater TV", "step": "Power Off", "ours": True, "delay": 0}]

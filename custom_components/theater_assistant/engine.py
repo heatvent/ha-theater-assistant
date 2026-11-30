@@ -83,6 +83,10 @@ MUTE_RETRY_SEC = 3
 MUSIC_DEBOUNCE_SEC = 3
 # A display seen off this long (turned off some other way) parks the room's hub.
 HUB_OFF_SEC = 15
+# A room turned off outside Theater Assistant (TV remote, Control4): once its display
+# has stayed off this long, what its path used is released like a room off.
+OUTSIDE_OFF_SEC = 30
+OUTSIDE_OFF_IGNORE_SEC = 60  # after Theater Assistant itself turned the room off
 HUB_OFF = "Powered Off"
 _HUB_IDLE = (HUB_OFF, "unavailable", "unknown")
 # A receiver that comes on by itself gets its sound mode again after this long.
@@ -183,6 +187,10 @@ class Engine:
         # Room -> (until, plan, devices that were on) after a watch.
         self._guards: dict[str, tuple[float, Plan, set[str]]] = {}
         self._hub_timers: dict[str, CALLBACK_TYPE] = {}
+        # room -> (timer, devices its path used) after its display went off outside TA
+        self._outside_off: dict[str, tuple[CALLBACK_TYPE, list[str]]] = {}
+        # room -> when Theater Assistant last turned it off (its TV may report off later)
+        self._ta_off_at: dict[str, float] = {}
         self._receiver_timers: dict[str, CALLBACK_TYPE] = {}
         # Set by setup: the config this engine was built from, each room's display
         # subentry (its entities go there).
@@ -219,6 +227,9 @@ class Engine:
             for cancel in timers.values():
                 cancel()
             timers.clear()
+        for cancel, _devices in self._outside_off.values():
+            cancel()
+        self._outside_off.clear()
         if self._unsub:
             self._unsub()
             self._unsub = None
@@ -295,8 +306,11 @@ class Engine:
             self._activity_check(room_id, new)
             if fire and old is not None and old.on and not new.on:
                 self._display_went_off(room_id)
+                self._watch_outside_off(room_id, old)
             elif new.on and room_id in self._hub_timers:
                 self._hub_timers.pop(room_id)()
+            if new.on and room_id in self._outside_off:
+                self._outside_off.pop(room_id)[0]()
             if fire and old is not None and (old.on, old.source) != (new.on, new.source):
                 self.hass.bus.async_fire(
                     EVENT_ROOM_CHANGED,
@@ -883,6 +897,47 @@ class Engine:
         )
 
     @callback
+    def _watch_outside_off(self, room_id: str, was: Trace) -> None:
+        """The display went off. If Theater Assistant didn't do it (no off, hub
+        Power Off or music take running), release the room's path once it stays off."""
+        if room_id in self.stopping or room_id in self.starting or room_id in self._outside_off:
+            return
+        if time.monotonic() - self._ta_off_at.get(room_id, -1e9) < OUTSIDE_OFF_IGNORE_SEC:
+            return  # Theater Assistant turned it off; the TV just reported it late
+        devices = [d for d in dict.fromkeys([*was.devices, *self._last_plan.get(room_id, [])]) if d in self.house.devices]
+        cancel = async_call_later(
+            self.hass, OUTSIDE_OFF_SEC, callback(lambda _now, r=room_id: self._outside_off_check(r))
+        )
+        self._outside_off[room_id] = (cancel, devices)
+
+    @callback
+    def _outside_off_check(self, room_id: str) -> None:
+        _cancel, devices = self._outside_off.pop(room_id, (None, []))
+        if not devices or room_id in self.starting or room_id in self.stopping or self.trace(room_id).on:
+            return
+        # Only a display that reports itself off: unavailable or unknown (a network
+        # blip, a restart) is no reason to turn shared equipment off.
+        display = self.house.devices[self.house.rooms[room_id].display]
+        state = self.hass.states.get(display.main or "")
+        if state is None or state.state not in ("off", "standby"):
+            return
+        task = self.hass.async_create_task(self._outside_off_release(room_id, devices))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _outside_off_release(self, room_id: str, devices: list[str]) -> None:
+        run = Run(room_id, "off seen", None)
+        run.step(self.house.rooms[room_id].display, "display", "off", f"turned off outside Theater Assistant, off {OUTSIDE_OFF_SEC} s")
+        self._last_plan.pop(room_id, None)
+        self._guards.pop(room_id, None)
+        await self._release(devices, room_id, run)
+        run.finished = True
+        run.duration = round(time.monotonic() - run.started, 1)
+        if len(run.steps) > 1:
+            self.history[room_id].append(run)
+            self._notify()
+
+    @callback
     def _hub_check(self, room_id: str) -> None:
         self._hub_timers.pop(room_id, None)
         if room_id in self.starting or room_id in self.stopping or self.trace(room_id).on:
@@ -1235,6 +1290,7 @@ class Engine:
     async def _taken(self, room_id: str, player: str) -> Run:
         room = self.house.rooms[room_id]
         run = Run(room_id, "taken", player)
+        self._ta_off_at[room_id] = time.monotonic()
         self.history[room_id].append(run)
         trace = self.trace(room_id)
         self.starting.discard(room_id)
@@ -1324,6 +1380,7 @@ class Engine:
     async def _off(self, room_id: str) -> Run:
         room = self.house.rooms[room_id]
         run = Run(room_id, "off", None)
+        self._ta_off_at[room_id] = time.monotonic()
         self.history[room_id].append(run)
         trace = self.trace(room_id)
         self.starting.discard(room_id)
@@ -1519,6 +1576,8 @@ class Engine:
             self._last_plan.pop(room_id, None)
             self.starting.discard(room_id)
         self.stopping.update(going)
+        for room_id in going:
+            self._ta_off_at[room_id] = time.monotonic()
         self._notify()
         try:
             # After any start still running for this hub (Off pressed while it starts).
@@ -1583,6 +1642,19 @@ class Engine:
             run.step(device.id, "volume", "skipped", "not on")
             return
         await self._set_volume(device.id, level, run)
+        # A TV left muted would stay silent when Volume Up is pressed later.
+        entity = device.volume or device.main
+        state = self.hass.states.get(entity or "")
+        if state is not None and state.attributes.get("is_volume_muted"):
+            if await self._step(
+                run,
+                device.id,
+                "unmute",
+                self.hass.services.async_call(
+                    "media_player", "volume_mute", {"is_volume_muted": False}, target={"entity_id": entity}, blocking=True
+                ),
+            ):
+                run.step(device.id, "unmute", "sent")
 
     async def _hub_mute(self, device: Device) -> None:
         entity = device.volume or device.main

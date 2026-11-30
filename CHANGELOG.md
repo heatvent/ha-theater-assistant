@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 - 2026-11-29
+
+- **A room turned off outside Theater Assistant is cleaned up.** When the TV's own remote or Control4 turns a room off, Theater Assistant now notices the TV staying off for 30 s and releases what the room used, like a room off: a Fire TV or the matrix no longer stays on (seen 2026-11-29 in the Theater). Anything another room or a music zone uses stays on. A TV that goes unavailable doesn't count.
+- **Remotes in backups.** `export_config`, `import_config` and Diagnostics now include the remotes (`set_remote`), so a restored setup keeps its hubs.
+- **Remotes tab in the sidebar panel.** Each SofaBaton hub with its rooms and devices, and **Check activities**: reads the hub's activities and shows their start and off steps with delays, flagging Theater Assistant commands with no delay between them, and devices not on the hub yet.
+- **Clearer hub errors.** "No cached structural snapshot" now says to press Refresh all for that hub in the Sofabaton X Control Panel.
+- **Volume 0 unmutes.** A TV that was muted is unmuted after Volume 0, so Volume Up works (the Bar TV started muted and at 0).
+
 ## 1.5.6 - 2026-11-29
 
 - **A source's hub Power Off is no longer lost when it comes before the route change.** On an activity switch the hub can send the old source's Power Off (Theater FTV Power) before the step that moves the room to the new source (the matrix to the Blu-ray). TA kept the source on because a room still used it, and nothing checked again, so the Theater Fire TV stayed on. A kept hub Power Off is now retried after each later command from that hub for 30 s, and released once no room uses the device. A Power On or input for it in that window cancels it.

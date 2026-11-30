@@ -107,7 +107,7 @@ Each command calls Theater Assistant over the local network (a webhook), and The
 | **An input** (e.g. "HDMI 3", "FIRE TV", "Blu-ray" on a matrix output) | Takes the device from music if needed, waits until it's ready, reads the current input back and only switches if it's different (some Sony receivers open a menu when the current input is selected again), then applies per-input extras such as the sound mode. |
 | **Power Off** | A release, like room off: the device stays on while another room or a music zone uses it. Power Offs from one hub are handled together about 2 s after the last one. If the hub sends a source's Power Off before the step that moves the room off it, it's retried after each later command for 30 s. |
 | **Volume Up / Down, Mute** | On receivers, and on a TV that is its room's sound. A held key repeats faster than a receiver steps: a few presses wait, the rest are dropped. |
-| **Volume 0** | Sets the volume to 0 once the device is ready, in the activity's order. Use it as a step to start a room silent, e.g. the Bar in "Theater/Bar Fire TV". |
+| **Volume 0** | Sets the volume to 0 once the device is ready, in the activity's order, and unmutes it if it was muted (so Volume Up works). Use it as a step to start a room silent, e.g. the Bar in "Theater/Bar Fire TV". |
 | **Keys** (Fire TV devices with an Android TV remote) | Sent with `remote.send_command`. |
 
 Power and input commands from one hub run one at a time, in the activity's order: the hub's order is the plan. Volume, mute and keys don't wait.
@@ -132,7 +132,9 @@ Power and input commands from one hub run one at a time, in the activity's order
 
 **If Home Assistant is down,** the hub skips the Theater Assistant steps and runs the rest; nothing hangs.
 
-`theater_assistant.remove_remote` forgets a remote (the devices stay on the hub; delete them there).
+`theater_assistant.remove_remote` forgets a remote (the devices stay on the hub; delete them there). Remotes are part of `export_config`, Diagnostics and `import_config`, so a restored setup keeps them (the hub must be the same Home Assistant device).
+
+To check a hub's activities, open the sidebar panel's **Remotes** tab and press **Check activities**.
 
 ### Other remotes and buttons
 
@@ -179,6 +181,7 @@ Admins get a **Theater Assistant** item in the sidebar. It is read-only: everyth
   - **Last run:** the room's last watch or off, step by step, with times and results.
 - **Equipment:** each device with its room, power state, how it's controlled and watched, its inputs and outputs, and who is using it right now (rooms, music).
 - **Wiring:** every device and cable, with the paths in use highlighted live.
+- **Remotes:** each linked SofaBaton hub, its rooms and its Theater Assistant devices. **Check activities** reads the hub's activities and shows each one's start and off steps with their delays, and flags two Theater Assistant commands with no delay between them (the hub may drop the second). It also shows any device not created on the hub yet.
 
 ## Rooms
 
@@ -229,6 +232,8 @@ A device stays on while:
 - another room is using it, e.g. a Fire TV watched in two rooms;
 - a music zone or turntable is using it, e.g. a receiver;
 - it is set to never be powered (e.g. a PC) or always on.
+
+**Turned off outside Theater Assistant** (the TV's own remote, Control4): once the TV has reported itself off for 30 seconds, what the room was using is released the same way, so a Fire TV or the matrix isn't left on. A TV that goes unavailable (a network drop, a restart) isn't treated as off. The room's runs show it as "off seen".
 
 Two rooms turned off at the same time don't keep each other's equipment on. A device that refuses commands for a while (a Blu-ray still starting) is turned off in the background as soon as it can be, without holding up the room's TV.
 
@@ -314,17 +319,16 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 - **The room's source shows "Other".** The TV or receiver is on an input that isn't connected in Theater Assistant, e.g. a TV app. Connect that input, or ignore it.
 - **What would it do?** Run `theater_assistant.plan` for the room and source. It returns the path and every input it would set, without touching anything.
 - **Repairs** (Settings › Repairs) lists anything in the setup that needs a look: devices without a room, a TV without an area (so it makes no room), entities that no longer exist, and inputs with a name but nothing connected.
-- **SofaBaton: "No cached structural snapshot".** The Sofabaton X integration hasn't read that hub yet: in its Control Panel, select the hub and press **Refresh all**.
+- **SofaBaton: "No cached structural snapshot".** The Sofabaton X integration hasn't read that hub yet: in its Control Panel, select the hub and press **Refresh all**. Theater Assistant's error says so too.
 - **SofaBaton: "hub_busy".** Another write to the hub is still running (creating devices takes about 40 s each). Wait for it to finish.
-- **SofaBaton: a step does nothing.** Check the delay after the step before it (at least 0.5 s), and that the activity was synced to the hub and the remote. The room's `last_run` shows every command that arrived, in order.
+- **SofaBaton: a step does nothing.** Run **Check activities** in the panel's Remotes tab: it flags a missing delay (at least 0.5 s). Also check the activity was synced to the hub and the remote. The room's `last_run` shows every command that arrived, in order.
 - **Debug logs:** in `configuration.yaml`, add `logger: logs: custom_components.theater_assistant: debug`.
 
 ## Not yet
 
 - Sending IR through a SofaBaton hub (e.g. Xbox power). For now the hub sends it itself, as its own IR device in the activity.
-- Releasing equipment automatically when a room is turned off or changes source outside Theater Assistant (a TV remote, Control4). It happens at the next watch or off.
-- Remotes in `export_config` / `import_config`: they're stored separately, so run `set_remote` again after restoring a setup.
-- Checking a hub's activities (order, delays) from the sidebar panel.
+- Releasing equipment automatically when a room changes source outside Theater Assistant (e.g. the TV remote switching input). It happens at the next watch or off. A room turned off outside Theater Assistant is handled (see [How room off works](#how-room-off-works)).
+- Checking which input an activity picks for each device (the hub's snapshot doesn't say), or its button mapping.
 - Editing the wiring from the sidebar panel (it's read-only for now).
 
 ## Support
