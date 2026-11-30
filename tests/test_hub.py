@@ -279,3 +279,25 @@ def test_check_activities_finds_a_missing_delay() -> None:
     assert activity["start"][0]["delay"] == 0.5
     assert activity["start"][1]["step"].startswith("Input (none")
     assert activity["stop"] == [{"device": "Theater TV", "step": "Power Off", "ours": True, "delay": 0}]
+
+
+async def test_a_receiver_that_just_woke_is_read_again_before_selecting(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    """Woken over HDMI, the receiver is on FIRE TV, but its API says nothing yet."""
+    monkeypatch.setattr(engine_module, "READBACK_SETTLE_SEC", 0.1)
+    _use_remote(world, ["living_room"])
+    world.set(LR_RX, "on", source="FIRE TV")
+    world.rx_uri[LR_RX] = ""  # the API isn't reporting the input yet
+    await hass.async_block_till_done()
+
+    async def api_catches_up() -> None:
+        await asyncio.sleep(0.15)
+        world.rx_uri[LR_RX] = "extInput:mediaBox"
+
+    task = hass.async_create_task(api_catches_up())
+    await _hub(world, "lr_receiver", bridge.CMD_INPUT, "fire_tv")
+    await task
+    assert world.sent("media_player.select_source", LR_RX) == []
+    run = engine(world).history["living_room"][-1]
+    assert any(s["result"] == "settled" for s in run.steps)

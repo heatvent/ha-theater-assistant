@@ -60,6 +60,7 @@ async def world(hass: HomeAssistant, monkeypatch):
     monkeypatch.setattr(engine_module, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(engine_module, "MUTE_RETRY_SEC", 0.01)
     monkeypatch.setattr(engine_module, "OUTSIDE_OFF_SEC", 0.02)
+    monkeypatch.setattr(engine_module, "READBACK_SETTLE_SEC", 0.01)
     import custom_components.theater_assistant as integration
 
     monkeypatch.setattr(integration, "RELOAD_DELAY", 0.05)
