@@ -1,6 +1,6 @@
 # Theater Assistant 1.1: the settings layout
 
-Plan for SPEC §10 (the user's layout of 2026-11-27): rooms from HA areas, equipment that is an HA device or a label, control and monitoring set per function, and connections made from the input side. Status: plan, nothing built.
+Plan for SPEC §10 (the user's layout of 2026-11-27): rooms from HA areas, equipment that is an HA device or a label, control and monitoring set per function, and connections made from the input side. Status: built in 1.1–1.2 (2026-11-27); kept as the design record. The [README](../README.md) describes how it works today.
 
 ## 1. What stays the same, and what moves
 

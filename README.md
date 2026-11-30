@@ -16,7 +16,7 @@ It controls the equipment through the integrations you already have: Sony Bravia
 - [Device settings](#device-settings)
 - [Multi-room activities](#multi-room-activities)
 - [Remotes](#remotes)
-- [The SofaBaton hub](#the-sofabaton-hub)
+- [The SofaBaton hub's activity](#the-sofabaton-hubs-activity)
 - [The sidebar panel](#the-sidebar-panel)
 - [Rooms](#rooms)
 - [What it adds to Home Assistant](#what-it-adds-to-home-assistant)
@@ -68,7 +68,7 @@ Click the gear of a device to open its settings, which are a single page:
 - **Inputs:** one dropdown per input, listing every other device's outputs, plus "Not connected". Pick what is plugged into it.
 - **Outputs:** one dropdown per output, listing every other device's inputs. Pick what it is plugged into.
 - **Names** (folded): rename this device's inputs and outputs. The names are used in every dropdown.
-- **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select (see [The SofaBaton hub](#the-sofabaton-hub)).
+- **Room** (TVs only): the room's default source, sources to leave out of its list, whether music taking the receiver turns the TV off, and the room's SofaBaton hub activity select (see [The SofaBaton hub's activity](#the-sofabaton-hubs-activity)).
 - **Sound mode when watching** (receivers only, folded): the sound mode for each input, e.g. "Auto Format Decoding for Movie" on FIRE TV. It's set after the input is chosen, and again when the receiver comes on by itself (a mode sent while it's still waking may not stick), but not while music is playing on it. Home Assistant is asked to read the receiver again before the mode is trusted (songpal's attribute lags). A mode that doesn't show up is sent once more, and the run says **not applied** if it still didn't take (a Sony receiver refuses the Xbox's mode while the Xbox is off).
 - **Music on this receiver** (receivers only, folded): the music players that play through it. See [Sharing with music](#sharing-with-music).
 - **Power** (folded): who turns it on and off, and which entity shows whether it's on:
@@ -93,9 +93,50 @@ Theater Assistant remembers each device's input list whenever it's on. So the se
 
 ## Remotes
 
-Theater Assistant doesn't need a particular remote. Remotes work with it in two ways, and most houses use both.
+Theater Assistant doesn't need a particular remote. With a **SofaBaton X1S/X2 hub** it puts your equipment on the hub as devices, and you build activities in the SofaBaton app. Any other remote or button can call Theater Assistant's entities instead.
 
-**1. A button asks Theater Assistant.** Anything that can run a Home Assistant action can start a watch, turn a room off or change the volume: a SofaBaton or Harmony hub, a Zigbee or Z-Wave button, a dashboard, voice, an automation. Point it at the room's entities:
+### SofaBaton hubs: virtual devices
+
+Theater Assistant adds a Wi-Fi device to the hub for each piece of equipment a room uses: "Living Room TV", "Living Room Receiver", "Matrix Living Room" (the matrix once per output), "Blu-ray", and so on. You build activities from them in the SofaBaton app like any IR device: pick the devices, pick an input for each. What an activity does is visible in the app, and the physical remote, the app and Home Assistant all run the same thing.
+
+Each command calls Theater Assistant over the local network (a webhook), and Theater Assistant carries it out over IP with its usual checks:
+
+| Command | What Theater Assistant does |
+|---|---|
+| **Power On** | Sends it and returns at once, so devices boot together. The device's next step waits until it's ready. A device told to turn on less than its warmup ago isn't sent Power On again. |
+| **An input** (e.g. "HDMI 3", "FIRE TV", "Blu-ray" on a matrix output) | Takes the device from music if needed, waits until it's ready, reads the current input back and only switches if it's different (some Sony receivers open a menu when the current input is selected again), then applies per-input extras such as the sound mode. |
+| **Power Off** | A release, like room off: the device stays on while another room or a music zone uses it. Power Offs from one hub are handled together about 2 s after the last one. If the hub sends a source's Power Off before the step that moves the room off it, it's retried after each later command for 30 s. |
+| **Volume Up / Down, Mute** | On receivers, and on a TV that is its room's sound. A held key repeats faster than a receiver steps: a few presses wait, the rest are dropped. |
+| **Volume 0** | Sets the volume to 0 once the device is ready, in the activity's order. Use it as a step to start a room silent, e.g. the Bar in "Theater/Bar Fire TV". |
+| **Keys** (Fire TV devices with an Android TV remote) | Sent with `remote.send_command`. |
+
+Power and input commands from one hub run one at a time, in the activity's order: the hub's order is the plan. Volume, mute and keys don't wait.
+
+**Set up a hub:**
+
+1. In the Sofabaton X integration, turn on the **persistent cache**, and in its **Control Panel** select the hub and press **Refresh all** (activities and devices) once. Without it, creating devices stops with "No cached structural snapshot".
+2. Run `theater_assistant.set_remote` with an `id`, the hub (`hub_device`) and the `rooms` it runs. A hub can run several rooms (e.g. `[theater, bar]`). Optional:
+   - `names`: your own name for a device on the hub, e.g. `{lr_fire_tv: LR Fire TV Power}`. Use it when the hub already has a device with that name (see the Fire TV note below). Names are cut to 20 characters.
+   - `url`: Home Assistant's address as the hub reaches it, if the internal URL isn't right.
+3. Run `theater_assistant.create_hub_devices` with the remote's `id`. Each device takes about 40 s; the call may time out in the UI but keeps going. Running it again later adds new commands to devices already there (e.g. after an update adds one).
+4. In the SofaBaton app (or the Sofabaton X Control Panel), build each activity:
+   - Add the devices in this order: the **source's Power On first** (so a Fire TV boots alongside the TV), then the matrix and its input, the TV and its input, the receiver and its input. A slow or fussy source, like a Blu-ray, goes **last**.
+   - Put **a delay of at least 0.5 s after every step**, power-off steps too. The hub drops a command sent straight after another; 0.5 s was reliable in testing. In the Control Panel the delays are set in each sequence's editor and written with the **Sync** bar.
+   - Point **Volume** and **Mute** at the receiver (or the room's TV).
+   - Optional steps, e.g. **Volume 0** on the Bar TV at the end of "Theater/Bar Fire TV", or a receiver input as a shortcut on the remote's screen (e.g. "PC").
+5. Sync the remote.
+
+**Fire TV keys.** Keep the Fire TV's arrows, OK and playback on the hub's own **Bluetooth** Fire TV device, set to **Don't control power**, and add Theater Assistant's Fire TV device (power only) to the same activity. A Bluetooth device with the same name as a Theater Assistant device stops `create_hub_devices` with an error: give the Theater Assistant one another name with `names`.
+
+**Devices Home Assistant can't control,** like an Xbox with an IR power toggle, stay as the hub's own IR devices in the activity. In Theater Assistant, set that device's power to `controller: none`, so the two never both send power.
+
+**If Home Assistant is down,** the hub skips the Theater Assistant steps and runs the rest; nothing hangs.
+
+`theater_assistant.remove_remote` forgets a remote (the devices stay on the hub; delete them there).
+
+### Other remotes and buttons
+
+Anything that can run a Home Assistant action can start a watch, turn a room off or change the volume: a Harmony hub, a Zigbee or Z-Wave button, a dashboard, voice, an automation. Point it at the room's entities:
 
 ```yaml
 # "Watch Fire TV" button
@@ -115,27 +156,9 @@ Theater Assistant doesn't need a particular remote. Remotes work with it in two 
   data: {command: UP}
 ```
 
-How a button reaches Home Assistant depends on the remote. For example:
-- **SofaBaton X hubs:** with the Sofabaton X integration, a Wi-Fi device's commands arrive in Home Assistant, and an automation turns each one into an action above.
-- **Other remotes:** a webhook or the remote's own Home Assistant integration.
+**Remotes that control the equipment directly** (a TV remote, Control4, a hub sending IR) are fine too: Theater Assistant works out each room's state from the devices (the TV's input, then the receiver's, then the matrix output), not from what it sent. Just don't have a remote both switch a device itself and ask Theater Assistant to switch it: the device gets toggled or switched twice.
 
-Theater Assistant has no remote setup of its own. It only provides the entities and actions the automation calls.
-
-**2. A remote controls the equipment directly.** A TV remote, or a hub activity sending IR to the receiver, switches inputs without Theater Assistant. That's fine: Theater Assistant works out each room's state from the devices (the TV's input, then the receiver's, then the matrix output), not from what it sent. The room's entities follow, and the next watch or off starts from what is really on.
-
-**SofaBaton hubs, the easy way (1.5).** Instead of writing an automation per button, let Theater Assistant put the equipment on the hub as virtual devices:
-
-1. `theater_assistant.set_remote` with an `id`, the hub (`hub_device`) and the `rooms` it runs.
-2. `theater_assistant.create_hub_devices` with that `id`. Each piece of equipment the rooms use appears on the hub (the matrix once per output, e.g. "Matrix Living Room"), with Power On, Power Off, its inputs, and volume or keys where they apply. Turn on the Sofabaton X **persistent cache** first.
-3. In the SofaBaton app, build each activity from those devices and pick an input for each. Put the matrix first, then the TV, the receiver, and the source last, with **a delay of at least 0.5 s after every step** (the hub drops a command sent right after another).
-
-Each command calls Theater Assistant, which runs it with its usual checks. A Power Off is a release: a device another room or a music zone uses stays on.
-
-**Don't let both do the same job.** If a hub activity powers devices or switches inputs itself, and also asks Theater Assistant to watch, the two fight: a device toggled twice, or an input selected again, which makes some receivers open a menu. So let the hub send only what Theater Assistant can't:
-- **Power or inputs Home Assistant can't control** (e.g. an Xbox with only an IR power toggle): set that device's **Power** to **a SofaBaton hub** (below), so Theater Assistant leaves its power alone.
-- **Everything else** (power, inputs, volume): leave it to Theater Assistant, and have the hub's buttons call the actions above.
-
-## The SofaBaton hub
+## The SofaBaton hub's activity
 
 A room can name its SofaBaton hub's activity select (Room settings). When the room goes off, the hub is set to **Powered Off**, so the remote starts cleanly next time. That happens when:
 - the room is turned off;
@@ -231,6 +254,9 @@ Other uses of a receiver, such as a turntable on one of its inputs, are written 
 | `theater_assistant.release` | `device`. Turn one device off if nothing uses it (for troubleshooting). |
 | `theater_assistant.import_config` | `yaml` or `config`. Replace the whole setup from a file; see below. |
 | `theater_assistant.export_config` | Returns the whole setup as YAML (a backup, or to edit and import again). |
+| `theater_assistant.set_remote` | `id`, `hub_device`, `rooms`, optional `name`, `names`, `url`. Link a SofaBaton hub to the rooms it runs (see [Remotes](#remotes)). |
+| `theater_assistant.create_hub_devices` | `remote`. Put the remote's equipment on its hub as virtual devices, or add new commands to them. |
+| `theater_assistant.remove_remote` | `id`. Forget a remote. |
 
 ## Advanced: config reference and import
 
@@ -288,13 +314,17 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 - **The room's source shows "Other".** The TV or receiver is on an input that isn't connected in Theater Assistant, e.g. a TV app. Connect that input, or ignore it.
 - **What would it do?** Run `theater_assistant.plan` for the room and source. It returns the path and every input it would set, without touching anything.
 - **Repairs** (Settings › Repairs) lists anything in the setup that needs a look: devices without a room, a TV without an area (so it makes no room), entities that no longer exist, and inputs with a name but nothing connected.
+- **SofaBaton: "No cached structural snapshot".** The Sofabaton X integration hasn't read that hub yet: in its Control Panel, select the hub and press **Refresh all**.
+- **SofaBaton: "hub_busy".** Another write to the hub is still running (creating devices takes about 40 s each). Wait for it to finish.
+- **SofaBaton: a step does nothing.** Check the delay after the step before it (at least 0.5 s), and that the activity was synced to the hub and the remote. The room's `last_run` shows every command that arrived, in order.
 - **Debug logs:** in `configuration.yaml`, add `logger: logs: custom_components.theater_assistant: debug`.
 
 ## Not yet
 
-- Sending IR through a SofaBaton hub (e.g. Xbox power). For now the hub sends it itself (see [Remotes](#remotes)).
-- A built-in way to map remote buttons to rooms. For now each button is an automation (see [Remotes](#remotes)).
-- Releasing equipment automatically when a room changes source outside Theater Assistant (it happens at the next watch or off).
+- Sending IR through a SofaBaton hub (e.g. Xbox power). For now the hub sends it itself, as its own IR device in the activity.
+- Releasing equipment automatically when a room is turned off or changes source outside Theater Assistant (a TV remote, Control4). It happens at the next watch or off.
+- Remotes in `export_config` / `import_config`: they're stored separately, so run `set_remote` again after restoring a setup.
+- Checking a hub's activities (order, delays) from the sidebar panel.
 - Editing the wiring from the sidebar panel (it's read-only for now).
 
 ## Support

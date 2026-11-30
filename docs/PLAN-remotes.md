@@ -1,10 +1,10 @@
 # Theater Assistant: SofaBaton virtual devices
 
-Plan for making remotes plug and play. Status: plan, nothing built. Based on a pilot on the Living Room X1S hub on 2026-11-29 (§2).
+Plan for making remotes plug and play. Status: built in 1.5.0–1.5.6 (2026-11-29) and in use on both of this house's hubs; the old automation files are gone. Kept as the design record with the pilot results. The [README](../README.md#remotes) describes how to set it up. Based on a pilot on the Living Room X1S hub on 2026-11-29 (§2).
 
 ## 1. Goal
 
-Today the link between a remote and a room lives in hand-written automations (`sofabaton_lr.yaml`, `sofabaton_theater.yaml`): Wi-Fi commands are matched by name and turned into `ta_<room>` calls. Nobody can see from the SofaBaton app what an activity does, and a new house needs those automations written by hand.
+Before 1.5, the link between a remote and a room lived in hand-written automations (`sofabaton_lr.yaml`, `sofabaton_theater.yaml`): Wi-Fi commands were matched by name and turned into `ta_<room>` calls. Nobody could see from the SofaBaton app what an activity did, and a new house needed those automations written by hand.
 
 The plan turns it around:
 - **Theater Assistant puts a virtual device on the hub for each piece of equipment it controls**: "LR Receiver", "LR TV", "Matrix → Living Room", and so on. Each has the commands a SofaBaton device normally has: Power On, Power Off, one per input, volume, keys.

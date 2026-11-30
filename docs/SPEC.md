@@ -1,6 +1,6 @@
 # Theater Assistant — specification
 
-Draft 1, 2026-11-27. Status: proposal, nothing built.
+Draft 1, 2026-11-27. Status: built (1.0, 2026-11-27); kept as the design record. The [README](../README.md) describes how it works today.
 
 A Home Assistant custom integration (domain `theater_assistant`) that does what Control4 did for the TVs in this house:
 - You describe rooms, AV equipment and the cables between them.
