@@ -981,6 +981,21 @@ async def test_an_outside_off_keeps_what_another_room_uses(hass: HomeAssistant, 
     assert world.state(MATRIX) == "on"
 
 
+async def test_an_outside_off_soon_after_our_off_still_counts(hass: HomeAssistant, world: World) -> None:
+    """Off by Theater Assistant, on again, then off with the TV remote: released."""
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    await engine(world).async_room_off("living_room")
+    await settle(hass)
+    world.watching("living_room", "Living Room Fire TV Cube")
+    await hass.async_block_till_done()
+    world.set(TV["living_room"], "off")
+    await hass.async_block_till_done()
+    await settle(hass)
+    assert world.state(LR_CUBE) == "off"
+    assert world.state(MATRIX) == "off"
+
+
 async def test_an_unavailable_tv_releases_nothing(hass: HomeAssistant, world: World) -> None:
     world.watching("living_room", "Living Room Fire TV Cube")
     await hass.async_block_till_done()

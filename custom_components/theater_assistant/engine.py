@@ -311,6 +311,9 @@ class Engine:
                 self._hub_timers.pop(room_id)()
             if new.on and room_id in self._outside_off:
                 self._outside_off.pop(room_id)[0]()
+            if new.on and old is not None and not old.on:
+                # On again: a later off is a new one, not the late report of ours.
+                self._ta_off_at.pop(room_id, None)
             if fire and old is not None and (old.on, old.source) != (new.on, new.source):
                 self.hass.bus.async_fire(
                     EVENT_ROOM_CHANGED,
@@ -1642,10 +1645,11 @@ class Engine:
             run.step(device.id, "volume", "skipped", "not on")
             return
         await self._set_volume(device.id, level, run)
-        # A TV left muted would stay silent when Volume Up is pressed later.
+        # A TV left muted would stay silent when Volume Up is pressed later. Always
+        # unmute: a TV that just came on may not report its mute state yet.
         entity = device.volume or device.main
         state = self.hass.states.get(entity or "")
-        if state is not None and state.attributes.get("is_volume_muted"):
+        if state is not None and state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.VOLUME_MUTE:
             if await self._step(
                 run,
                 device.id,
