@@ -11,6 +11,7 @@ See docs/PLAN-remotes.md.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import importlib
 import logging
 import re
 from typing import Any
@@ -218,16 +219,47 @@ def parse_command(query: dict[str, str]) -> tuple[str, str, str | None, str, str
     return remote, device, query.get("o") or None, command, query.get("a") or None
 
 
+NO_SNAPSHOT_TEXT = "No cached structural snapshot"
+
+
+async def async_refresh_hub_cache(hass: HomeAssistant, hub_device: str) -> bool:
+    """Run the Sofabaton X Control Panel's "Refresh all" for one hub.
+
+    Sofabaton X has no action for it, so this reaches into its runtime module (the
+    same calls its websocket command makes). Best effort: any change on its side
+    makes this return False, and the caller falls back to telling the user."""
+    try:
+        runtime = importlib.import_module(f"custom_components.{SOFABATON_DOMAIN}.runtime")
+        hub = await runtime._async_resolve_hub_from_data(hass, {"device": hub_device})
+        if hub is None or runtime._hub_is_busy(hass, hub):
+            return False
+        _LOGGER.info("Hub %s has no cached snapshot: refreshing its cache", hub_device)
+        await hub.async_refresh_hub_cache()
+        store = await runtime._async_get_persistent_cache_store(hass)
+        if store.enabled:
+            await store.async_set_hub_cache(hub.entry_id, await hub.async_export_cache_state())
+    except Exception as err:  # noqa: BLE001 - another integration's internals
+        _LOGGER.warning("Could not refresh hub %s's cache by itself: %s", hub_device, err)
+        return False
+    return True
+
+
 async def _call_hub(hass: HomeAssistant, service: str, data: dict[str, Any]) -> None:
-    """A Sofabaton X write; its first write to a device just created fails once (stale cache)."""
-    for attempt in range(3):
+    """A Sofabaton X write; its first write to a device just created fails once (stale cache).
+
+    With no cached snapshot of the hub yet, the hub's cache is refreshed once first."""
+    refreshed = False
+    for attempt in range(4):
         try:
             await hass.services.async_call(SOFABATON_DOMAIN, service, data, blocking=True)
             return
         except HomeAssistantError as err:
-            if "No cached structural snapshot" in str(err):
+            if NO_SNAPSHOT_TEXT in str(err):
+                if not refreshed and await async_refresh_hub_cache(hass, data["device"]):
+                    refreshed = True
+                    continue
                 raise HomeAssistantError(_with_hint(err)) from err
-            if "changed on the hub" not in str(err) or attempt == 2:
+            if "changed on the hub" not in str(err) or attempt == 3:
                 raise
 
 
@@ -337,8 +369,8 @@ DELAY_DEVICE = 255
 MIN_DELAY_HALF_SEC = 1  # 0.5 s: the hub drops an HTTP command sent straight after another
 
 NO_SNAPSHOT_HINT = (
-    "The Sofabaton X integration has no copy of this hub yet. In its Control Panel, "
-    "select the hub and press Refresh all, then try again."
+    "The Sofabaton X integration has no copy of this hub yet, and refreshing it from here "
+    "did not work. In its Control Panel, select the hub and press Refresh all, then try again."
 )
 
 
@@ -408,12 +440,17 @@ async def async_check_remote(hass: HomeAssistant, house: HouseConfig, remote: di
     if SOFABATON_DOMAIN not in hass.config.components:
         raise HomeAssistantError("The Sofabaton X integration is not loaded")
     hub = remote["hub_device"]
-    try:
-        response = await hass.services.async_call(
-            SOFABATON_DOMAIN, "export_snapshot", {"device": hub}, blocking=True, return_response=True
-        )
-    except HomeAssistantError as err:
-        raise HomeAssistantError(_with_hint(err)) from err
+    response = None
+    for attempt in range(2):
+        try:
+            response = await hass.services.async_call(
+                SOFABATON_DOMAIN, "export_snapshot", {"device": hub}, blocking=True, return_response=True
+            )
+            break
+        except HomeAssistantError as err:
+            if attempt == 0 and NO_SNAPSHOT_TEXT in str(err) and await async_refresh_hub_cache(hass, hub):
+                continue
+            raise HomeAssistantError(_with_hint(err)) from err
     bundle = (response or {}).get("bundle") or {}
     bridges = {b.name: b for b in bridge_devices(hass, house, remote["rooms"], remote.get("names"))}
     on_hub = _hub_devices(hass, hub)

@@ -301,3 +301,45 @@ async def test_a_receiver_that_just_woke_is_read_again_before_selecting(
     assert world.sent("media_player.select_source", LR_RX) == []
     run = engine(world).history["living_room"][-1]
     assert any(s["result"] == "settled" for s in run.steps)
+
+
+async def test_missing_hub_snapshot_refreshes_the_cache_once(hass: HomeAssistant, monkeypatch) -> None:
+    from homeassistant.core import ServiceCall
+    from homeassistant.exceptions import HomeAssistantError
+    import pytest
+
+    calls: list[str] = []
+    refreshes: list[str] = []
+    snapshot = {"ready": False}
+
+    async def set_wifi_command(call: ServiceCall) -> None:
+        calls.append(call.data["device"])
+        if not snapshot["ready"]:
+            raise HomeAssistantError("No cached structural snapshot is available yet.")
+
+    async def refresh(_hass: HomeAssistant, hub_device: str) -> bool:
+        refreshes.append(hub_device)
+        snapshot["ready"] = True
+        return True
+
+    hass.services.async_register(bridge.SOFABATON_DOMAIN, "set_wifi_command", set_wifi_command)
+    monkeypatch.setattr(bridge, "async_refresh_hub_cache", refresh)
+    await bridge._call_hub(hass, "set_wifi_command", {"device": "hub1"})
+    assert refreshes == ["hub1"]
+    assert calls == ["hub1", "hub1"]
+
+    # A refresh that does not work: the error tells the user what to press.
+    snapshot["ready"] = False
+
+    async def no_refresh(_hass: HomeAssistant, hub_device: str) -> bool:
+        refreshes.append(hub_device)
+        return False
+
+    monkeypatch.setattr(bridge, "async_refresh_hub_cache", no_refresh)
+    with pytest.raises(HomeAssistantError, match="Refresh all"):
+        await bridge._call_hub(hass, "set_wifi_command", {"device": "hub1"})
+    assert refreshes == ["hub1", "hub1"]
+
+
+async def test_refresh_without_sofabaton_x_returns_false(hass: HomeAssistant) -> None:
+    assert await bridge.async_refresh_hub_cache(hass, "hub1") is False

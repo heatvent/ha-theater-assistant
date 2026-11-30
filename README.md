@@ -114,7 +114,7 @@ Power and input commands from one hub run one at a time, in the activity's order
 
 **Set up a hub:**
 
-1. In the Sofabaton X integration, turn on the **persistent cache**, and in its **Control Panel** select the hub and press **Refresh all** (activities and devices) once. Without it, creating devices stops with "No cached structural snapshot".
+1. In the Sofabaton X integration, turn on the **persistent cache**. If it has no copy of the hub yet, Theater Assistant runs the Control Panel's **Refresh all** for that hub by itself before creating devices or checking activities.
 2. Run `theater_assistant.set_remote` with an `id`, the hub (`hub_device`) and the `rooms` it runs. A hub can run several rooms (e.g. `[theater, bar]`). Optional:
    - `names`: your own name for a device on the hub, e.g. `{lr_fire_tv: LR Fire TV Power}`. Use it when the hub already has a device with that name (see the Fire TV note below). Names are cut to 20 characters.
    - `url`: Home Assistant's address as the hub reaches it, if the internal URL isn't right.
@@ -322,7 +322,7 @@ Templates can use the device's entities by role: `main`, `remote`, `status`, and
 - **The room's source shows "Other".** The TV or receiver is on an input that isn't connected in Theater Assistant, e.g. a TV app. Connect that input, or ignore it.
 - **What would it do?** Run `theater_assistant.plan` for the room and source. It returns the path and every input it would set, without touching anything.
 - **Repairs** (Settings › Repairs) lists anything in the setup that needs a look: devices without a room, a TV without an area (so it makes no room), entities that no longer exist, and inputs with a name but nothing connected.
-- **SofaBaton: "No cached structural snapshot".** The Sofabaton X integration hasn't read that hub yet: in its Control Panel, select the hub and press **Refresh all**. Theater Assistant's error says so too.
+- **SofaBaton: "No cached structural snapshot".** The Sofabaton X integration hasn't read that hub yet. Theater Assistant refreshes the hub's cache once by itself; if that fails too (the hub is busy, or a Sofabaton X update changed its internals), select the hub in its Control Panel and press **Refresh all**.
 - **SofaBaton: "hub_busy".** Another write to the hub is still running (creating devices takes about 40 s each). Wait for it to finish.
 - **SofaBaton: a step does nothing.** Run **Check activities** in the panel's Remotes tab: it flags a missing delay (at least 0.5 s). Also check the activity was synced to the hub and the remote. The room's `last_run` shows every command that arrived, in order.
 - **Debug logs:** in `configuration.yaml`, add `logger: logs: custom_components.theater_assistant: debug`.

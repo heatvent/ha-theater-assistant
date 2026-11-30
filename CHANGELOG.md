@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2 - 2026-11-30
+
+- **A hub the Sofabaton X integration hasn't read yet is refreshed by itself.** Creating a remote's devices or checking its activities used to stop with "No cached structural snapshot" and ask you to press Refresh all in the Sofabaton X Control Panel. Theater Assistant now runs that refresh for the hub once and carries on; the message only appears if the refresh doesn't work (the hub is busy, or a Sofabaton X update changed its internals, since it has no action for this).
+
 ## 1.7.1 - 2026-11-29
 
 - **No Watch/Listen menu when the receiver wakes over HDMI.** With the Fire TV's Power On first in the activity, the Fire TV wakes the receiver before the TV is up. For a few seconds after that the receiver's API can report another input, though it is already on FIRE TV, so Theater Assistant selected FIRE TV again and the Sony opened its Watch/Listen menu (Living Room, 21:21). Now, when a device came on less than 30 s ago and its read-back disagrees, the input is read again for up to 6 s before anything is selected. The run shows `settled` (it was right) or `differs` (it is then selected), with what was read.
