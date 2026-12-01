@@ -208,6 +208,7 @@ class Engine:
         # room -> when Theater Assistant last turned it off (its TV may report off later)
         self._ta_off_at: dict[str, float] = {}
         self._unused_since: dict[str, float] = {}  # device -> on and unused since
+        self._possible: dict[tuple[int, str], set[str]] = {}  # (house, room) -> devices
         self._outlet_idle_since: dict[str, float] = {}  # device -> outlet on, device off and unused since
         self._unused_unsub: CALLBACK_TYPE | None = None
         self.house_runs: deque[Run] = deque(maxlen=RUN_HISTORY)  # not tied to a room
@@ -499,13 +500,31 @@ class Engine:
     def traced(self, room_id: str) -> Trace:
         return self._traces.get(room_id) or self.trace(room_id)
 
+    def possible_devices(self, room_id: str) -> set[str]:
+        """Every device on a cable path from one of the room's sources to it."""
+        key = (id(self.house), room_id)
+        found = self._possible.get(key)
+        if found is None:
+            found = set()
+            for source in self.house.rooms[room_id].sources:
+                found.update(make_plan(self.house, room_id, source).devices)
+            self._possible[key] = found
+        return found
+
     def rooms_using(self, device_id: str, exclude: str | None = None) -> list[str]:
+        """Rooms whose picture may come through the device. A room on with a path
+        that can't be read (a switch that doesn't answer, a TV on its home screen)
+        may be using anything it can reach, so nothing it could use is released."""
         users = []
         for room_id in self.house.rooms:
             if room_id == exclude or room_id in self.stopping:
                 continue
             trace = self.trace(room_id)
-            if trace.on and device_id in trace.devices:
+            if not trace.on:
+                continue
+            if device_id in trace.devices or (
+                trace.uncertain and device_id in self.possible_devices(room_id)
+            ):
                 users.append(room_id)
         return users
 
