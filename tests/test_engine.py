@@ -1021,6 +1021,25 @@ async def test_shared_equipment_in_use_is_left_on(hass: HomeAssistant, world: Wo
     assert world.state(LR_CUBE) == "off"
 
 
+async def test_a_room_with_an_unreadable_path_keeps_what_it_could_use(
+    hass: HomeAssistant, world: World, monkeypatch
+) -> None:
+    """The matrix doesn't answer (its outputs read unavailable) while the Theater is
+    watched from another remote: the cube could be feeding it, so it stays on."""
+    monkeypatch.setattr(engine_module, "UNUSED_OFF_SEC", 0)
+    world.watching("theater", "Theater Fire TV Cube")
+    for select in OUT.values():
+        world.set(select, "unavailable")
+    world.set(MATRIX, "unavailable")
+    await hass.async_block_till_done()
+    assert engine(world).trace("theater").uncertain
+    assert engine(world).rooms_using("theater_fire_tv") == ["theater"]
+    engine(world)._unused_tick()
+    await settle(hass)
+    assert world.state(TH_CUBE) != "off"
+    assert all(run.kind != "unused" for run in engine(world).house_runs)
+
+
 async def test_an_unavailable_tv_releases_nothing(hass: HomeAssistant, world: World) -> None:
     world.watching("living_room", "Living Room Fire TV Cube")
     await hass.async_block_till_done()

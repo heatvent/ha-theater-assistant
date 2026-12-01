@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1 - 2026-12-01
+
+- **The unused-off sweep no longer turns off a Fire TV someone is watching.** With the matrix's network control offline, Theater Assistant can't read which input feeds a room. When someone watched the Theater from another remote (Control4), its trace stopped at the receiver, so the Theater Fire TV looked unused and was turned off every 6 minutes (2026-11-30, 21:06–22:42). Now a room that is on but whose path can't be read counts as using every device it could reach, so nothing it might be watching is released or swept. The same applies to room off, hub Power Off and outlet cut-off.
+
 ## 1.8.0 - 2026-11-30
 
 - **Devices on a switched outlet.** A device's `power` can name an `outlet` (a smart plug or power-strip channel). Theater Assistant turns the outlet on first and waits for the device to answer (`outlet_boot`, 60 s) before its usual power on, and turns the outlet off once the device has been off with nothing using it for `outlet_off_delay` (120 s). These runs are in Diagnostics (`house_runs`). For rarely used equipment, such as a Blu-ray player, that should draw nothing in standby.
