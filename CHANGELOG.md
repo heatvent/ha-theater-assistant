@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.2 - 2026-12-08
+
+- **Remote keys work while the matrix doesn't answer.** With the matrix's network control offline, a watch can't confirm its route, so the room's path can't be read and it had no source: keys from the kiosk (`remote.ta_<room>`) were dropped (Living Room, 2026-12-06). Now, when the path can't be read, the room's keys go to the source its latest watch asked for, until the room is turned off. `source_device` / `source_remote` on the room entities show it too.
+
 ## 1.8.1 - 2026-12-01
 
 - **The unused-off sweep no longer turns off a Fire TV someone is watching.** With the matrix's network control offline, Theater Assistant can't read which input feeds a room. When someone watched the Theater from another remote (Control4), its trace stopped at the receiver, so the Theater Fire TV looked unused and was turned off every 6 minutes (2026-11-30, 21:06–22:42). Now a room that is on but whose path can't be read counts as using every device it could reach, so nothing it might be watching is released or swept. The same applies to room off, hub Power Off and outlet cut-off.

@@ -1538,12 +1538,26 @@ class Engine:
 
     # The room remote: keys go to the remote of the source the room is watching.
 
+    def requested_source(self, room_id: str) -> str | None:
+        """The source the room's latest watch asked for, if the room hasn't been turned
+        off since. Used when the path can't be read (the matrix doesn't answer), so the
+        room's keys still reach the Fire TV it was asked to watch."""
+        for run in reversed(self.history[room_id]):
+            if run.kind in ("off", "off seen"):
+                return None
+            if run.kind in ("watch", "kept on") and run.source:
+                return run.source
+        return None
+
     def source_remote(self, room_id: str) -> tuple[Device | None, str | None, str]:
         """(source device, its remote entity, why there is none)."""
         trace = self.traced(room_id)
         if not trace.on:
             return None, None, "the room is off"
-        device = self.house.devices.get(trace.source or "")
+        source = trace.source
+        if source is None and trace.uncertain:
+            source = self.requested_source(room_id)
+        device = self.house.devices.get(source or "")
         if device is None:
             return None, None, "the room's source is not known"
         remote = device.entities.get("remote")
