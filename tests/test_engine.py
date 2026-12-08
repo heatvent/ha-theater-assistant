@@ -1418,3 +1418,26 @@ async def test_outlet_stays_on_while_the_device_is_on(hass: HomeAssistant, world
     engine(world)._unused_tick()
     await settle(hass)
     assert world.state(OUTLET) == "on"
+
+
+async def test_keys_reach_the_requested_source_when_the_matrix_does_not_answer(
+    hass: HomeAssistant, world: World
+) -> None:
+    """The matrix doesn't answer, so the path can't be read: the room's keys go to the
+    Fire TV the latest watch asked for, until the room is turned off."""
+    world.watching("living_room", "Living Room Fire TV Cube")
+    for select in OUT.values():
+        world.set(select, "unavailable")
+    world.set(MATRIX, "unavailable")
+    await hass.async_block_till_done()
+    eng = engine(world)
+    eng._last_known.pop("living_room", None)
+    eng._traces.pop("living_room", None)
+    eng.history["living_room"].clear()
+    assert eng.traced("living_room").uncertain
+    assert eng.source_remote("living_room")[1] is None
+    eng.history["living_room"].append(engine_module.Run("living_room", "watch", "lr_fire_tv"))
+    eng.history["living_room"].append(engine_module.Run("living_room", "hub", None))
+    assert eng.source_remote("living_room")[1] == "remote.living_room_fire_tv"
+    eng.history["living_room"].append(engine_module.Run("living_room", "off", None))
+    assert eng.source_remote("living_room")[1] is None
