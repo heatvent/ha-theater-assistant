@@ -1432,7 +1432,9 @@ async def test_keys_reach_the_requested_source_when_the_matrix_does_not_answer(
     await hass.async_block_till_done()
     eng = engine(world)
     eng._last_known.pop("living_room", None)
-    assert eng.trace("living_room").uncertain
+    eng._traces.pop("living_room", None)
+    eng.history["living_room"].clear()
+    assert eng.traced("living_room").uncertain
     assert eng.source_remote("living_room")[1] is None
     eng.history["living_room"].append(engine_module.Run("living_room", "watch", "lr_fire_tv"))
     eng.history["living_room"].append(engine_module.Run("living_room", "hub", None))
