@@ -6,6 +6,7 @@
     "http",
     "panel_custom"
   ],
+  "categories": ["media_entertainment.tv_streaming"],
   "codeowners": [
     "@heatvent"
   ],
